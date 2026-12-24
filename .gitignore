@@ -1,0 +1,32 @@
+node_modules/
+dist/
+target/
+coverage/
+playwright-report/
+test-results/
+apps/desktop/src-tauri/gen/
+*.tsbuildinfo
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+
+# Screenshots. Test and documentation images need a different name.
+CleanShot*
+Screenshot*
+Screen Shot*
+
+# Signing keys and certificates
+*.key
+*.keystore
+*.jks
+*.p8
+*.p12
+*.pfx
+*.pem
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.provisionprofile

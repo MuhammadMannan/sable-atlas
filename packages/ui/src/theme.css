@@ -1,0 +1,73 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/archivo/wdth.css';
+@import '@fontsource-variable/source-serif-4/wght.css';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/600.css';
+
+@source '.';
+
+@theme {
+  /* Only Sable colors exist: Tailwind's default palette is removed. */
+  --color-*: initial;
+  --color-base: #0e1116;
+  --color-surface: #171b22;
+  --color-raised: #212733;
+  --color-rule: #343c4a;
+  --color-outline: #6b7688;
+  --color-text: #ece7dc;
+  --color-muted: #a5abb5;
+  --color-signal: #ff5a36;
+  --color-amber: #f2b705;
+  --color-teal: #3fb8af;
+
+  --font-*: initial;
+  --font-display: 'Archivo Variable', sans-serif;
+  --font-body: 'Source Serif 4 Variable', serif;
+  --font-mono: 'IBM Plex Mono', monospace;
+
+  --radius-*: initial;
+  --radius-panel: 2px;
+  --shadow-*: initial;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    background: var(--color-base);
+    color: var(--color-text);
+    font-family: var(--font-body);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-amber);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@utility display {
+  font-family: var(--font-display);
+  font-stretch: 68%;
+  font-weight: 800;
+  line-height: 0.92;
+  text-transform: uppercase;
+}
+
+@utility label {
+  font-family: var(--font-display);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+@utility halftone {
+  background-image: radial-gradient(var(--color-rule) 1.2px, transparent 1.3px);
+  background-size: 7px 7px;
+}

@@ -1,0 +1,16 @@
+{
+  "name": "@sable/desktop",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "build:spike": "tauri build --no-bundle --features spike --config src-tauri/tauri.spike.conf.json",
+    "icon": "tauri icon src-tauri/icons/source.svg"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}

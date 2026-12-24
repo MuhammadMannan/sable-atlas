@@ -1,0 +1,9 @@
+dist/
+target/
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/icons/
+playwright-report/
+test-results/
+package-lock.json
+LICENSE
+DCO
