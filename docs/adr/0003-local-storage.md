@@ -1,6 +1,6 @@
 # 0003: Local storage and portable archives
 
-Status: accepted, 2026-12-24. The record types, storage contract and in-memory store are in `packages/core/src/storage`, which has the exact types; the ones below are simplified. The IndexedDB store is in `apps/client/src/platform/indexeddb`. The SQLite store is in `apps/client/src/platform/sqlite`, with its Rust side in `apps/desktop/src-tauri/src/storage`. **Asset storage and archives are documented only.** [ADR 0011](0011-change-history.md) replaces the `rev` counter with change IDs and defines conflicts, retries and deletion.
+Status: accepted, 2026-12-24. The record types, storage contract and in-memory store are in `packages/core/src/storage`, which has the exact types; the ones below are simplified. The IndexedDB store is in `apps/client/src/platform/indexeddb`. The SQLite store is in `apps/client/src/platform/sqlite`, with its Rust side in `apps/desktop/src-tauri/src/storage`. **Asset storage, archives and the campaign catalog are documented only.** [ADR 0011](0011-change-history.md) replaces the `rev` counter with change IDs and defines conflicts, retries and deletion.
 
 ## Context
 
@@ -95,7 +95,7 @@ interface AssetPort {
 - **Browser migrations** run in the one transaction IndexedDB gives an upgrade, instead of on a copy. Every record is then compared with its history. If a step or that check fails, the database stays exactly as it was. A migration may wait only for that transaction's own requests.
 - **Other tabs** are told about saved changes, including erasures. A tab closes its database when another tab needs to migrate it, and its later writes fail without saving.
 
-**Release gate: a second IndexedDB layout must not be released until backup-before-migration is implemented and tested in the browser.** Browser migrations have no backup step yet. Only layout 1 exists, so there is nothing to migrate today. The [release checklist](../release-checklist.md) repeats this gate.
+**Release gate: a second IndexedDB layout must not be released until backup-before-migration is implemented and tested in the browser.** Browser migrations have no backup step yet. Only layout 1 exists, so there is nothing to migrate today. The gate covers every IndexedDB database the app owns. The separate device database planned in [ADR 0014](0014-campaign-identity-and-catalog.md) starts at its own layout 1, leaves the campaign layout alone and may not hold the only copy of campaign data. The [release checklist](../release-checklist.md) repeats this gate.
 
 ## Details settled in PR 4
 
@@ -137,8 +137,9 @@ licenses/ATTRIBUTION.md
 - The archive version is independent of the database version.
 - Checksums detect damage. They don't prove who made the file.
 - Import checks paths and size limits, verifies checksums, validates, migrates in a staging area, shows a preview, then commits.
-- Import creates a new campaign by default. Replacing one is explicit and backs it up first. Merging is deferred.
-- A player export is built through the viewer-specific reader and contains no change history.
+- Import creates a new campaign by default, with a new campaign ID and a fresh history. Member and record IDs stay, so roles, sharing and links still work. Replacing a campaign is explicit and backs it up first. Merging is deferred.
+- **Only a full DM export (`gm-full`) can be imported, and whoever holds one can act as DM.** The export screen must say so.
+- **A player export (`player-read-only`) opens for reading and can't be imported.** It is built through the viewer-specific reader and contains no change history, members or roles. [ADR 0014](0014-campaign-identity-and-catalog.md) compares the kinds of copy.
 
 ## Consequences
 

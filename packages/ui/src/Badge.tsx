@@ -2,13 +2,15 @@ import type { ReactNode } from 'react';
 
 const tones = {
   neutral: 'border-outline text-text',
-  signal: 'border-signal text-signal',
-  amber: 'border-amber text-amber',
-  teal: 'border-teal text-teal',
+  private: 'border-text bg-text text-page',
+  shared: 'border-shared text-shared-text',
+  action: 'border-action text-action',
+  danger: 'border-danger-text text-danger-text',
 } as const;
 
 export type BadgeTone = keyof typeof tones;
 
+/** The words carry the meaning. The tone only supports them. */
 export function Badge({
   tone = 'neutral',
   children,

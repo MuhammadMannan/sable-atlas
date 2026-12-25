@@ -35,7 +35,8 @@ type Operation = {
 - A target has one or more **current versions**: the changes that no later change has replaced. More than one means a conflict.
 - **A local commit must name exactly the current versions as its parents**, and every entry in `checks` must still be true. Otherwise nothing is saved and the caller gets a conflict.
 - New content has no parents, a normal edit has one, and a resolution names every version it settles.
-- `replicaId` is stored outside the campaign folder, so a copied folder doesn't impersonate the original device. Restoring or importing creates a new campaign with a fresh history.
+- `replicaId` is stored outside the campaign folder, so a copied folder doesn't impersonate the original device. Restoring or importing creates a new campaign with a fresh history. Member and record IDs stay the same ([ADR 0014](0014-campaign-identity-and-catalog.md)).
+- `seq` is information only. Restoring or cloning a computer can repeat it, so changes are identified by `changeId`.
 
 ## How current versions are stored
 
@@ -141,6 +142,7 @@ Every submission, including a retry, follows this order:
 | Link index                         | Its links are removed. Links to it from other records stop working                                                                                          |
 | Search indexes                     | Its entries are removed                                                                                                                                     |
 | Caches                             | Removed from memory, open previews and other open tabs or windows. A suspended tab does this when it next runs                                              |
+| Campaign catalog                   | The copied name and cover are removed from the device database, once it exists ([ADR 0014](0014-campaign-identity-and-catalog.md))                          |
 | Assets                             | Deleted if nothing else in the live campaign uses them, counting deleted records that can still be restored                                                 |
 | Thumbnails and other derived files | Deleted with their asset                                                                                                                                    |
 
@@ -199,7 +201,7 @@ SQLite can leave deleted content in unused pages and in its write-ahead log (WAL
 
 ### Browser procedure
 
-Records and assets are erased in one IndexedDB transaction, and the app reports "deleted" only after it completes. If it fails, nothing was erased. Other open tabs are told to drop the content and must check again before showing it. The app can't control the browser's own files, so old bytes may stay on disk until the browser removes them.
+Records and assets are erased in one IndexedDB transaction, and the app reports "deleted" only after it completes. If it fails, nothing was erased. The name copied to the campaign catalog is in another database, so it must be cleared too before the app says "deleted". Other open tabs are told to drop the content and must check again before showing it. The app can't control the browser's own files, so old bytes may stay on disk until the browser removes them.
 
 ### Not forensic erasure
 
@@ -218,6 +220,8 @@ Records and assets are erased in one IndexedDB transaction, and the app reports 
 The confirmation says so:
 
 > **Delete "Vex" permanently?** This erases it from this campaign and its history. You can't undo this. Backups and exported files you already made aren't changed and may still contain it.
+
+Archiving a campaign or removing it from the library deletes nothing, and must never be described as deletion ([ADR 0014](0014-campaign-identity-and-catalog.md)).
 
 **Until backup retention and permanent erasure from backups have a policy that is implemented and tested, nothing may claim that permanent deletion removes every recoverable copy.** No such policy exists yet. On desktop, the backup made before a migration is never deleted automatically.
 
