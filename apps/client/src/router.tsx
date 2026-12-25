@@ -5,16 +5,23 @@ import {
   lazyRouteComponent,
 } from '@tanstack/react-router';
 import { DesignRoute } from './routes/DesignRoute';
-import { HomeRoute } from './routes/HomeRoute';
+import { LibraryRoute } from './routes/LibraryRoute';
+import { SettingsRoute } from './routes/SettingsRoute';
 import { AppShell } from './shell/AppShell';
 import { ErrorScreen, NotFoundScreen } from './shell/screens';
 
 const root = createRootRoute({ component: AppShell, notFoundComponent: NotFoundScreen });
 
-const home = createRoute({
+const library = createRoute({
   getParentRoute: () => root,
   path: '/',
-  component: HomeRoute,
+  component: LibraryRoute,
+});
+
+const settings = createRoute({
+  getParentRoute: () => root,
+  path: '/settings',
+  component: SettingsRoute,
 });
 
 const design = createRoute({
@@ -36,8 +43,11 @@ const rendering = createRoute({
 
 // Each route gets its own error boundary, so one failing module leaves the shell usable.
 export const router = createRouter({
-  routeTree: root.addChildren([home, design, rendering]),
+  routeTree: root.addChildren([library, settings, design, rendering]),
   defaultErrorComponent: ErrorScreen,
+  // The content area scrolls, not the page (AppShell).
+  scrollRestoration: true,
+  scrollToTopSelectors: ['#main'],
 });
 
 declare module '@tanstack/react-router' {

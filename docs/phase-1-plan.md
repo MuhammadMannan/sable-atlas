@@ -1,6 +1,6 @@
 # Phase 1 plan
 
-This plan details Phase 1 of the [roadmap](roadmap.md), which stays authoritative for scope and order. **PRs 2 to 5 add the core records, change history, the in-memory, IndexedDB and SQLite stores, and the permission gateway. Nothing in the app uses these parts yet. Phase 1B has started with the design tokens.** The decisions behind it are in the [ADRs](adr/README.md), mainly 0003, 0004 and 0011 to 0014.
+This plan details Phase 1 of the [roadmap](roadmap.md), which stays authoritative for scope and order. **PRs 2 to 5 add the core records, change history, the in-memory, IndexedDB and SQLite stores, and the permission gateway. Nothing in the app uses these parts yet. Phase 1B has started: the design tokens, first controls and app shell are built.** The decisions behind it are in the [ADRs](adr/README.md), mainly 0003, 0004 and 0011 to 0014.
 
 ## First usable slice
 

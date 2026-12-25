@@ -1,12 +1,14 @@
+import { Button } from '@sable/ui';
 import { Link, type ErrorComponentProps } from '@tanstack/react-router';
+import { PageTitle } from './PageTitle';
 
 export function NotFoundScreen() {
   return (
     <>
-      <h1 className="display text-display">Off the map</h1>
-      <p className="my-5 font-reading text-reading">This page doesn't exist.</p>
-      <Link to="/" className="label text-action underline">
-        Go to overview
+      <PageTitle>Off the map</PageTitle>
+      <p className="my-5">This page doesn't exist.</p>
+      <Link to="/" className="text-action underline">
+        Go to campaigns
       </Link>
     </>
   );
@@ -15,17 +17,13 @@ export function NotFoundScreen() {
 export function ErrorScreen({ error, reset }: ErrorComponentProps) {
   return (
     <div role="alert">
-      <h1 className="display text-display">This view stopped</h1>
-      <p className="my-5 font-reading text-reading">
+      <PageTitle>This view stopped</PageTitle>
+      <p className="my-5 max-w-prose break-words">
         {error instanceof Error ? error.message : 'Unknown error.'}
       </p>
-      <button
-        type="button"
-        onClick={reset}
-        className="label border-2 border-action px-4 py-3"
-      >
+      <Button variant="primary" onClick={reset}>
         Try again
-      </button>
+      </Button>
     </div>
   );
 }

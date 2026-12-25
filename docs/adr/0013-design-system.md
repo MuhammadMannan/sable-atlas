@@ -1,6 +1,6 @@
 # 0013: Design system
 
-Status: accepted, 2026-12-25. The tokens, both themes and the preview page at `/design` are built in `packages/ui`. **Not built yet:** the controls, the new shell, choosing a theme and campaign covers. They follow in Phase 1B ([plan](../phase-1-plan.md)).
+Status: accepted, 2026-12-25. The tokens, both themes and the first controls are built in `packages/ui`, with a preview at `/design`. The shell and the theme setting are built in `apps/client`. **Not built yet:** campaign navigation, "Go to…", campaign covers, and controls that no screen needs yet. They follow in Phase 1B ([plan](../phase-1-plan.md)).
 
 ## Context
 
@@ -59,9 +59,19 @@ The desktop window can be 480 px wide, so all three apply there too.
 
 A navigation item or dashboard section appears when its feature works. There are no placeholders or "coming soon" items.
 
+## Details settled in 1B.2
+
+- **A busy or disabled button keeps keyboard focus.** It uses `aria-disabled` and ignores presses. With the `disabled` attribute, the browser drops focus and a person loses their place.
+- **Focus moves to the page title after navigation,** and the document title changes. Opening the app moves nothing.
+- **Only the content area scrolls,** so the navigation stays in reach. On macOS, a scrolling page also showed through the window's title bar.
+- **The theme and the collapsed sidebar are kept in `localStorage`,** not in a campaign or the planned device database. They aren't campaign data, and the theme is needed before the first paint. If storage is blocked, the theme still changes and Settings says it will reset.
+- **Colors change at once, without a fade.** macOS pauses animations in a covered window, which left text in the old theme's colors on the new background.
+- **The desktop title bar follows the theme.** This adds one Tauri permission, `core:window:allow-set-theme`.
+- **`/design` and `/spikes/rendering` are linked from Settings,** not from the main navigation.
+
 ## Accessibility
 
-The target is WCAG 2.2 AA. A test reads the values from `theme.css` and fails if a listed pair of text and surface is under 4.5:1, or a control outline or focus ring is under 3:1. **It covers the listed pairs, not every combination a screen could make.** Automated checks of real screens start with the shell.
+The target is WCAG 2.2 AA. A test reads the values from `theme.css` and fails if a listed pair of text and surface is under 4.5:1, or a control outline or focus ring is under 3:1. **It covers the listed pairs, not every combination a screen could make.** axe-core checks every page in both themes and every layout, in three browsers. It finds only part of the possible problems: screen readers are still checked by hand.
 
 ## Consequences
 
