@@ -1,4 +1,5 @@
 import type { StoredChange } from './changes';
+import { canonicalJson } from './json';
 import { targetKey } from './parse';
 import type {
   ConflictEntry,
@@ -194,4 +195,16 @@ export function storedVersions(
   const key = targetKey(target);
   const others = record.conflicts.filter((entry) => targetKey(entry.target) === key);
   return [main.revision, ...others.map(({ changeId }) => changeId)];
+}
+
+/**
+ * Whether a stored record matches its own history. Databases check this before they accept a
+ * migration.
+ */
+export function matchesHistory(record: StoredRecord, changes: StoredChange[]): boolean {
+  const { id, campaignId } = record.header;
+  const versions = versionsOf(id, changes);
+  if (versions.header.size === 0) return false;
+  const rebuilt = buildRecord(id, campaignId, versions, record);
+  return canonicalJson(rebuilt) === canonicalJson(record);
 }

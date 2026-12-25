@@ -4,6 +4,9 @@ import type { StoredRecord, TargetRef } from './records';
 /** Every current version of a target, main version first. Empty if it doesn't exist. */
 export type CurrentVersions = { target: TargetRef; current: string[] };
 
+/** There is no room for the change. Nothing was saved. */
+export type StorageFull = { status: 'storage-full' };
+
 export type CommitResult =
   | { status: 'saved' }
   /** The same command was committed before. Nothing changed. */
@@ -12,6 +15,7 @@ export type CommitResult =
   | { status: 'command-id-used' }
   /** Nothing was saved. Lists each stale target. */
   | { status: 'conflict'; stale: CurrentVersions[] }
+  | StorageFull
   | { status: 'invalid'; reason: string };
 
 export type ReceiveResult =
@@ -19,6 +23,7 @@ export type ReceiveResult =
   | { status: 'already-stored' }
   /** Nothing was saved. Send these first, then this change again. */
   | { status: 'missing'; changeIds: string[]; recordIds: string[] }
+  | StorageFull
   | { status: 'invalid'; reason: string };
 
 export type IndexedQuery = { by: 'all' } | { by: 'type'; type: string };

@@ -52,6 +52,20 @@ export function parseChangeSet(input: unknown, campaignId: string): ChangeSet {
   };
 }
 
+/** `parseChangeSet` with a refusal as a value. */
+export function readChangeSet(
+  input: unknown,
+  campaignId: string,
+): { change: ChangeSet } | { reason: string } {
+  try {
+    return { change: parseChangeSet(input, campaignId) };
+  } catch (error) {
+    return {
+      reason: error instanceof Error ? error.message : 'the change set is invalid',
+    };
+  }
+}
+
 /** One string per target, for comparing and indexing. */
 export function targetKey(target: TargetRef): string {
   return JSON.stringify(

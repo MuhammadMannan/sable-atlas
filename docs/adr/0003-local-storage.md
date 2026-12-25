@@ -1,6 +1,6 @@
 # 0003: Local storage and portable archives
 
-Status: accepted, 2026-12-24. The record types, storage contract and in-memory store are in `packages/core/src/storage`, which has the exact types; the ones below are simplified. **The databases, asset storage and archives are documented only.** [ADR 0011](0011-change-history.md) replaces the `rev` counter with change IDs and defines conflicts, retries and deletion.
+Status: accepted, 2026-12-24. The record types, storage contract and in-memory store are in `packages/core/src/storage`, which has the exact types; the ones below are simplified. The IndexedDB store is in `apps/client/src/platform/indexeddb`. **SQLite, asset storage and archives are documented only.** [ADR 0011](0011-change-history.md) replaces the `rev` counter with change IDs and defines conflicts, retries and deletion.
 
 ## Context
 
@@ -85,6 +85,17 @@ interface AssetPort {
 - **Erasure:** `secure_delete` is on for every SQLite connection from creation, and temporary tables stay in memory. [ADR 0011](0011-change-history.md) defines permanent deletion.
 - **Recovery:** a damaged database is kept and reported. Restoring a backup creates a new campaign.
 - Browser backups are deleted along with the site's data, so an exported file is the real protection there.
+
+## Details settled in PR 3
+
+- **Every store uses the same rules.** `decideCommit` and `decideReceive` in `packages/core` decide on a change and list everything it writes. A store loads what `stateNeededFor` names, asks for the decision and saves the writes, all in one write transaction. SQLite needs a transaction that stays open while the rules run, or a check that nothing changed since loading.
+- **Saved means finished.** The browser store reports success only after the transaction completes. If a write fails, it waits for the transaction to end before saying so.
+- **Full storage** is the result `storage-full`, and nothing is saved.
+- **Browser layout.** Each campaign database has records, changes and commands. Change rows also list the records they wrote to or checked, by ID only.
+- **Browser migrations** run in the one transaction IndexedDB gives an upgrade, instead of on a copy. Every record is then compared with its history. If a step or that check fails, the database stays exactly as it was. A migration may wait only for that transaction's own requests.
+- **Other tabs** are told about saved changes, including erasures. A tab closes its database when another tab needs to migrate it, and its later writes fail without saving.
+
+**Before a second browser layout is released,** a backup must be made before migrating, as the rule above requires. Backups arrive in PR 11. Until then only layout 1 exists, so there is nothing to migrate.
 
 ## Archive contract
 

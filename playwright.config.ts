@@ -29,9 +29,17 @@ export default defineConfig({
     },
     { name: 'webkit', use: devices['Desktop Safari'] },
   ],
-  webServer: {
-    command: 'npm run build && npm run preview -w @sable/client',
-    url: 'http://localhost:4173',
-    reuseExistingServer: false,
-  },
+  webServer: [
+    {
+      command: 'npm run build && npm run preview -w @sable/client',
+      url: 'http://localhost:4173',
+      reuseExistingServer: false,
+    },
+    {
+      // A page that only runs the storage tests. It isn't part of the app.
+      command: 'npx vite tests/storage --port 4174 --strictPort',
+      url: 'http://localhost:4174',
+      reuseExistingServer: false,
+    },
+  ],
 });
