@@ -1,6 +1,6 @@
 # 0003: Local storage and portable archives
 
-Status: accepted, 2026-12-24. **Documented only.** Implementation starts in Phase 1, and the types below are contract sketches.
+Status: accepted, 2026-12-24. **Documented only.** Implementation starts in Phase 1, and the types below are contract sketches. [ADR 0011](0011-change-history.md) replaces the `rev` counter with change IDs and defines conflicts, retries and deletion.
 
 ## Context
 
@@ -15,6 +15,8 @@ type RecordHeader = {
   type: string;
   schemaVersion: number;
   status: 'draft' | 'published';
+  createdBy: string; // drafts are visible to their author
+  revision: string; // ID of the last change, ADR 0011
   deletedAt?: string;
 };
 
@@ -23,7 +25,7 @@ type RecordPart = {
   key: string; // opaque to players: a key can be a spoiler
   audience: Audience; // ADR 0004
   data: unknown; // validated by record type
-  rev: number;
+  revision: string; // ID of the last change, ADR 0011
 };
 ```
 
@@ -55,6 +57,22 @@ interface AssetPort {
 - Asset IDs come from content hashes. Players never receive a hash as permission to read a file.
 
 `StoragePort` returns everything, so only trusted code may hold it. Player-facing code gets the viewer-specific reader from ADR 0004.
+
+## Phase 1 details
+
+| Topic            | Desktop                                            | Browser                                             |
+| ---------------- | -------------------------------------------------- | --------------------------------------------------- |
+| Layout           | One folder per campaign: database, assets, backups | One database per campaign, and a small catalog      |
+| Access           | Narrow Rust commands. The webview can't send SQL   | Directly, from the storage adapter only             |
+| Durability       | Write-ahead log with `synchronous=FULL`            | `durability: 'strict'`                              |
+| Multiple windows | One running copy of the app                        | Tabs notify each other; a stale write is a conflict |
+
+- **One database per campaign** contains damage, backups, migrations and deletion, and stops one campaign's query from returning another's data. Searching across campaigns would need extra work.
+- Assets are saved before the record that refers to them, so a crash leaves an unused file, not a broken link.
+- **Migration:** back up, migrate a copy, validate it, then switch. A failure leaves the original untouched. A database from a newer app version is refused, not changed.
+- **Erasure:** `secure_delete` is on for every SQLite connection from creation, and temporary tables stay in memory. [ADR 0011](0011-change-history.md) defines permanent deletion.
+- **Recovery:** a damaged database is kept and reported. Restoring a backup creates a new campaign.
+- Browser backups are deleted along with the site's data, so an exported file is the real protection there.
 
 ## Archive contract
 

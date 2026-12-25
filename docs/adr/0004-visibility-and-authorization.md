@@ -21,9 +21,26 @@ TypeScript branded types help catch mistakes. **They are not a security boundary
 
 Synchronization, activity feeds and player exports use this feed or reader. Undo is a new command, authorized again. Search runs over data the viewer already has. AI retrieval uses the asking person's permissions.
 
+## Enforcement from Phase 1
+
+Every read and write goes through one trusted gateway, and authorization runs inside it. Lint rules, package boundaries and disabled buttons only help catch mistakes.
+
+- **Identity comes from the session.** A request has no field for role, author or viewer, and unknown fields are rejected.
+- **Permissions come from stored data**, not from what a screen says about a record. The commit fails if that data changed after it was checked.
+- **Every command declares a policy**, or it can't be registered.
+- **Hidden and missing records give the same answer.** Permission is checked before retries and conflicts ([ADR 0011](0011-change-history.md)).
+- New content is DM only until someone shares it.
+- In Phase 1, players and spectators can only read. "Preview as player" opens a real player session.
+- Player-facing data leaves out revisions, dates and authors, because they can reveal earlier hidden edits.
+- Links to hidden records are filtered as described in [ADR 0012](0012-text-and-links.md).
+
+**In Phase 1 the gateway and screens share one webview on the DM's computer.** Malicious code running there would have the DM's access, and Rust can't tell who is asking. The gateway accepts only plain, serializable messages, so in Phase 3a a network connection can sit in front of it. It then becomes a boundary between devices.
+
 ## Required test
 
 Run the same session with and without extra secret changes. Every player's normalized output must be identical.
+
+Also run every command as every role that may not use it, with forged identities, guessed IDs and an audience that changes mid-command. All must be refused without revealing why.
 
 ## Limits
 

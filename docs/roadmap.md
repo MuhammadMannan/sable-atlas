@@ -10,20 +10,24 @@ Repository, workspace, web and desktop shells, design tokens, tests, CI, renderi
 
 ## Phase 1: Campaign management
 
+The detailed plan is in [phase-1-plan.md](phase-1-plan.md).
+
 - **First: storage and security foundations.** SQLite and IndexedDB behind one interface, change sets, audiences and runtime authorization.
 - Campaign creation and dashboards
 - Wiki with relationships and backlinks
 - Notes, journals and sessions
+- A static map view: one image per map, with tokens that open wiki records
 - Search, attachments, backups and portable `.sable` exports
 
 **Milestone: first usable alpha.** Unsupported preview builds may be published from here, after the [release checklist](release-checklist.md) passes.
 
 ## Phase 2: Map engine and editor
 
-- Uploaded maps, drawing, layers, grids and markers
+- PixiJS map engine, replacing the static view from Phase 1
+- Drawing, layers, grids and markers
 - Map hierarchy and floors
 - Terrain, walls and doors
-- Tokens and basic fog for local use
+- Layers for tokens, and basic fog for local use
 
 ## Phase 3: Multiplayer tabletop
 
