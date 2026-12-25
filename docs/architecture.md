@@ -19,13 +19,14 @@ Sable Atlas is a modular monolith: one React app and one TypeScript domain core,
 
 ## What exists now
 
-| Part                                                            | State                                         |
-| --------------------------------------------------------------- | --------------------------------------------- |
-| App shell, routing, per-view error handling                     | Built                                         |
-| Design tokens                                                   | Built                                         |
-| Platform detection, validated at the native boundary            | Built                                         |
-| PixiJS rendering spike                                          | Throwaway                                     |
-| Storage, permissions, archives, maps, sessions, rulesets and AI | Documented only, in the [ADRs](adr/README.md) |
+| Part                                                              | State                                                                  |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| App shell, routing, per-view error handling                       | Built                                                                  |
+| Design tokens                                                     | Built                                                                  |
+| Platform detection, validated at the native boundary              | Built                                                                  |
+| PixiJS rendering spike                                            | Throwaway                                                              |
+| Records, change history and an in-memory store                    | Built in `packages/core/src/storage`. Nothing in the app uses them yet |
+| Databases, permissions, archives, maps, sessions, rulesets and AI | Documented only, in the [ADRs](adr/README.md)                          |
 
 Folders for later parts are added when their phase starts.
 

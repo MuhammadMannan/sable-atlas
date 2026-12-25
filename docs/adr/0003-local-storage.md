@@ -1,6 +1,6 @@
 # 0003: Local storage and portable archives
 
-Status: accepted, 2026-12-24. **Documented only.** Implementation starts in Phase 1, and the types below are contract sketches. [ADR 0011](0011-change-history.md) replaces the `rev` counter with change IDs and defines conflicts, retries and deletion.
+Status: accepted, 2026-12-24. The record types, storage contract and in-memory store are in `packages/core/src/storage`, which has the exact types; the ones below are simplified. **The databases, asset storage and archives are documented only.** [ADR 0011](0011-change-history.md) replaces the `rev` counter with change IDs and defines conflicts, retries and deletion.
 
 ## Context
 
@@ -17,7 +17,8 @@ type RecordHeader = {
   status: 'draft' | 'published';
   createdBy: string; // drafts are visible to their author
   revision: string; // change ID of the main version, ADR 0011
-  deletedAt?: string;
+  deletedAt?: string; // parts have these two as well
+  restorable?: string[]; // the versions a deletion ended, ADR 0011
 };
 
 type RecordPart = {
@@ -44,6 +45,7 @@ type ConflictEntry = { target: HeaderRef | PartRef; changeId: string };
 interface StoragePort {
   get(ids: string[]): Promise<StoredRecord[]>;
   query(query: IndexedQuery): Promise<StoredRecord[]>;
+  history(recordId: string): Promise<StoredChange[]>; // every version, for conflicts
   commit(change: ChangeSet): Promise<CommitResult>; // local commands
   receive(change: ChangeSet): Promise<ReceiveResult>; // changes from another device
   subscribe(scope: Scope, listener: (change: ChangeSet) => void): () => void;
