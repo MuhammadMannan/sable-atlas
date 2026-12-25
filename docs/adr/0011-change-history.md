@@ -32,40 +32,78 @@ type Operation = {
 ```
 
 - A header and each of its parts are separate targets, so edits to different parts don't conflict.
-- A target has one or more **current versions**. More than one means a conflict.
+- A target has one or more **current versions**: the changes that no later change has replaced. More than one means a conflict.
 - **A local commit must name exactly the current versions as its parents**, and every entry in `checks` must still be true. Otherwise nothing is saved and the caller gets a conflict.
 - New content has no parents, a normal edit has one, and a resolution names every version it settles.
 - `replicaId` is stored outside the campaign folder, so a copied folder doesn't impersonate the original device. Restoring or importing creates a new campaign with a fresh history.
 
+## How current versions are stored
+
+`revision` on a header or part always names one version, the **main version**. Its content is in the record itself, which is what screens and queries use.
+
+During a conflict, a small **conflict index** names the others. Each entry holds a target and a change ID. The content isn't copied: it is read from the change history, which already holds each version whole.
+
+> **Current versions = `revision` + the target's entries in the conflict index.** No entries means no conflict, which is the normal case.
+
+- The record, history and conflict index always change in the same transaction.
+- `revision` is never also in the index. When the main version is replaced, `revision` moves. When another version is replaced, its index entry moves.
+- A resolution writes the result to the record, sets `revision` to its change ID and removes the target's entries.
+- Stored records are returned with their conflict entries, so the reader can't miss a conflict when it checks who may see something.
+- History may never drop the content of a current version.
+- The index can be rebuilt from the history. The choice of main version belongs to each device, so two devices may show different versions until the conflict is resolved.
+
+## Local commits and received changes
+
+|                                      | Local command: `commit`         | Change from another device: `receive`                                  |
+| ------------------------------------ | ------------------------------- | ---------------------------------------------------------------------- |
+| What it is                           | A request that may be refused   | A change that already happened elsewhere                               |
+| Saved                                | Everything or nothing           | Everything or nothing                                                  |
+| A target has diverged                | **The whole commit is refused** | The change is saved, and **that target** gets a second current version |
+| Other targets in the same change set | Unchanged                       | Updated normally                                                       |
+| `checks`                             | Must all still be true          | Not checked again, because the other device already did                |
+
+**Receiving never applies half a change set.** Every operation is saved to history in one transaction. What differs by target is only the result: some move to the new version, and others have two versions until someone decides.
+
+Related edits can therefore look out of step for a while. If one change moved text from section A to section B and only A conflicts, both sections may show the text. The conflict lists every target of that change set, so the DM can review them together.
+
 ## Conflicts
 
-A change from another device is compared for each target:
+A received change is compared for each target:
 
-| The incoming change                                              | Action                                                      |
-| ---------------------------------------------------------------- | ----------------------------------------------------------- |
-| Is already stored                                                | Ignore it                                                   |
-| Names all current versions as parents                            | Apply it                                                    |
-| Descends from an older version, or only some of the current ones | **Keep it beside every current version it doesn't replace** |
-| Names a parent this device doesn't have                          | Hold it until the missing history arrives                   |
+| The incoming change                                              | Action                                                                                             |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Is already stored                                                | Ignore the change set                                                                              |
+| Names all current versions as parents                            | It becomes the only current version                                                                |
+| Descends from an older version, or only some of the current ones | **Keep it beside every current version it doesn't replace**                                        |
+| Names a parent this device doesn't have                          | Save none of the change set and report what is missing. Synchronization will hold it and try again |
 
 **Keeping both versions**
 
 - Each current version is stored whole: content, audience, change ID, parents, author and time. Neither replaces the other, and neither is chosen automatically.
-- The screen keeps showing the version this device already had, marked as conflicted. The DM can open both.
+- The version this device already had stays the main version, marked as conflicted. The DM can open both. A deletion is the one exception, described below.
 - Players see a conflicted target only if **every** current version allows them to. A deletion allows nobody. Conflict details are for the DM only.
 - A normal one-parent edit is refused until the conflict is resolved, because it would silently pick a side.
 
 **Resolving**
 
 - The person keeps one version, keeps the other, or writes a combined one.
-- Any choice creates a **new change whose parents are both conflicting changes**. If three devices diverged, it names all three.
-- The resolved change becomes the only current version, and the next edit names it as its parent.
-- Both earlier versions stay in history and can be recovered until they are permanently deleted.
+- Any choice creates a **new change whose parents are all the conflicting changes**, whether there are two or more.
+- All earlier versions stay in history and can be recovered until they are permanently deleted.
+
+> **Resolution invariant.** A resolution accounts for every current version of its target. In one transaction, it:
+>
+> 1. names the change ID of **every** current version in `parents`;
+> 2. writes the resolved content as a new version;
+> 3. makes that version the only current version;
+> 4. removes every conflict index entry for that target.
+>
+> **`commit` refuses a resolution if any current version is missing from `parents`**, or if `parents` names a version that is no longer current. Nothing changes, and the caller gets the full list of current versions. This also covers a version that arrives while the DM is deciding.
+
+- The next edit names the resolution as its only parent.
+- A resolution made on another device can only name the versions that device knew about. If this device has another current version, `receive` replaces the versions the resolution names and keeps the other one beside it. The conflict stays open until a new resolution names both.
 - If two devices resolve the same conflict separately, their resolutions conflict and are handled the same way.
 
-**Deletion against an edit.** A record tombstone lists every part revision it covers. A part change outside that list, such as an edit made offline, conflicts with the deletion. The resolution restores or deletes the record, and its parents name both the tombstone and the edit. On one device, a deletion with an out-of-date list is refused, so it can't discard an edit nobody has seen.
-
-A change set arrives whole or not at all. Each target in it is compared separately, so one can conflict while another updates.
+**Deletion against an edit.** A record tombstone lists every part revision it covers. A part change outside that list, such as an edit made offline, conflicts with the deletion. The tombstone becomes the main version of the header on both devices, and the conflict index names the edit, so the record shows as deleted with an unresolved edit. The resolution restores or deletes the record, and its parents name the tombstone and every unresolved edit. On one device, a deletion with an out-of-date list is refused, so it can't discard an edit nobody has seen.
 
 ## Safe retries
 
@@ -98,7 +136,7 @@ Every submission, including a retry, follows this order:
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Record and sections                | Content, names, type and audiences are erased                                                                                                               |
 | Change history                     | Every value of the erased targets is removed, along with the audiences and status saved with its checks, including in change sets shared with other records |
-| Conflicting versions               | Removed                                                                                                                                                     |
+| Conflicting versions               | Their content and conflict index entries are removed                                                                                                        |
 | Command records                    | Reduced to actor, command ID and "erased", with no content or digest                                                                                        |
 | Link index                         | Its links are removed. Links to it from other records stop working                                                                                          |
 | Search indexes                     | Its entries are removed                                                                                                                                     |
@@ -125,7 +163,7 @@ The deletion is itself a change with the action `erase`. Its parents are all cur
 | It is an edit made from an erased version         | Its parent is known and older than the erasure, so it conflicts with the erasure |
 | It is a resolution or edit made after the erasure | It names the erasure as a parent, and is handled normally                        |
 
-In the second case, the offline edit is new content that this device never erased. It is kept for the DM only, who either restores it or erases it too. The resolution names both the erasure and the edit as its parents. The erased versions themselves can't be recovered or compared, so the DM sees "permanently deleted" in their place.
+In the second case, the offline edit is new content that this device never erased. It is kept for the DM only, who either restores it or erases it too. The resolution names the erasure and every such edit as its parents. The erased versions themselves can't be recovered or compared, so the DM sees "permanently deleted" in their place.
 
 ### Status
 
@@ -185,13 +223,19 @@ Each backup is self-contained, with its own copy of every asset, so deleting a l
 
 ## Consequences
 
-- Synchronization can be added with new tables for each device's progress and held changes. Existing records don't need a new layout. The sync protocol itself isn't designed here.
+- Synchronization can be added with new tables for each device's progress and held changes. Existing records don't need a new layout. The sync protocol itself isn't designed here, and Phase 1 doesn't build it. `receive` exists from PR 2 only to prove that the stored data supports it.
 - History grows with use. Its values may be trimmed later, but change IDs and parent links must be kept.
 - Self-contained backups use more disk space.
 
 ## Required tests
 
 The storage suite runs these against every database.
+
+**Local commits stay atomic:** commit a change set with several targets where one is stale, and another where a check is no longer true. No target, history or conflict index entry may change.
+
+**Received changes:** receive a change set where one target diverged and another didn't. The first has two current versions, the second is updated, and both operations are in history. Stop midway: nothing is saved.
+
+**Version storage:** after every test, `revision` plus the index must match the current versions worked out from history alone.
 
 **Two devices**
 
@@ -201,8 +245,18 @@ The storage suite runs these against every database.
 4. A one-parent edit is refused while the conflict is open.
 5. Change R resolves it, with A and B as its parents. It is then the only current version, and A and B are still recoverable from history.
 6. The next edit names R as its parent. An edit naming A or B is refused.
-7. Device B receives A and R in either order and ends with the same current version.
+7. Device B receives A and R. If R comes first, `receive` reports that A is missing and saves nothing, and R is sent again after A. Device B ends with the same current version as device A.
 8. Receiving any change twice changes nothing.
+
+**Resolving more than two versions**
+
+1. Three devices edit the same section from change P, giving current versions A, B and C.
+2. A resolution naming only two of them is refused, for every possible pair. The record, history and conflict index are unchanged, and the answer lists all three.
+3. A resolution naming A, B, C and the replaced version P is refused.
+4. A resolution naming A, B and C succeeds. It is the only current version, no conflict index entry remains for the section, and A, B and C are still recoverable.
+5. Prepare a resolution of A and B, then receive C before committing it. The commit is refused.
+6. On a device that holds A, B and C, receive a resolution of A and B made elsewhere. The current versions are that resolution and C. A resolution naming both closes the conflict.
+7. Resolving one section leaves another section's conflict unchanged.
 
 **Retries:** the same command twice; an erased command ID with the original content and with new content, which must give the same answer as any other reused ID; the same ID with different content; the same ID from two actors; a retry after losing access, which must look like any other denial.
 

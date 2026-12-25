@@ -16,7 +16,7 @@ type RecordHeader = {
   schemaVersion: number;
   status: 'draft' | 'published';
   createdBy: string; // drafts are visible to their author
-  revision: string; // ID of the last change, ADR 0011
+  revision: string; // change ID of the main version, ADR 0011
   deletedAt?: string;
 };
 
@@ -25,8 +25,17 @@ type RecordPart = {
   key: string; // opaque to players: a key can be a spoiler
   audience: Audience; // ADR 0004
   data: unknown; // validated by record type
-  revision: string; // ID of the last change, ADR 0011
+  revision: string; // change ID of the main version, ADR 0011
 };
+
+type StoredRecord = {
+  header: RecordHeader;
+  parts: RecordPart[];
+  conflicts: ConflictEntry[]; // empty unless offline devices diverged
+};
+
+// One other current version of a header or part. Its content is in the change history.
+type ConflictEntry = { target: HeaderRef | PartRef; changeId: string };
 ```
 
 ## Storage contract
@@ -35,7 +44,8 @@ type RecordPart = {
 interface StoragePort {
   get(ids: string[]): Promise<StoredRecord[]>;
   query(query: IndexedQuery): Promise<StoredRecord[]>;
-  commit(change: ChangeSet): Promise<CommitResult>;
+  commit(change: ChangeSet): Promise<CommitResult>; // local commands
+  receive(change: ChangeSet): Promise<ReceiveResult>; // changes from another device
   subscribe(scope: Scope, listener: (change: ChangeSet) => void): () => void;
 }
 
@@ -48,8 +58,8 @@ interface AssetPort {
 ```
 
 - Desktop uses SQLite, owned by Rust, with assets as files. The browser uses IndexedDB for both.
-- `commit` is the only write. It applies everything or nothing, checks each expected revision, and records a change-log entry in the same transaction.
-- A stale revision returns a conflict. **Nothing is overwritten silently.**
+- **`commit` is the only write for local commands, and it applies everything or nothing.** It checks every parent and every entry in `checks`, and records the change set in the same transaction. If one target is stale, no target changes and the caller gets a conflict. **Nothing is overwritten silently.**
+- `receive` is only for a change set that another device has already committed. It also saves everything or nothing, but a divergent target becomes a stored conflict instead of a refusal. [ADR 0011](0011-change-history.md) defines it. **In Phase 1 only the storage tests call it.** No command, screen or network code can reach it.
 - Interactive transactions aren't exposed. Commands read, compute, then commit.
 - `query` supports a fixed set of indexes that both databases implement.
 - Expected failures are values: conflict, quota exceeded, corrupt, not found.
