@@ -36,7 +36,7 @@ type Operation = {
 - **A local commit must name exactly the current versions as its parents**, and every entry in `checks` must still be true. Otherwise nothing is saved and the caller gets a conflict.
 - New content has no parents, a normal edit has one, and a resolution names every version it settles.
 - `replicaId` is stored outside the campaign folder, so a copied folder doesn't impersonate the original device. Restoring or importing creates a new campaign with a fresh history. Member and record IDs stay the same ([ADR 0014](0014-campaign-identity-and-catalog.md)).
-- `seq` is information only. Restoring or cloning a computer can repeat it, so changes are identified by `changeId`.
+- `seq` is information only. Cloning a computer can repeat it, so changes are identified by `changeId`. A restored or recovered device database gets a new `replicaId` and starts `seq` again ([ADR 0014](0014-campaign-identity-and-catalog.md)).
 
 ## How current versions are stored
 
@@ -214,6 +214,7 @@ Records and assets are erased in one IndexedDB transaction, and the app reports 
 **What permanent deletion doesn't reach**
 
 - **Existing backups and exported campaign files aren't changed, and may still contain the content.** Restoring or importing one brings it back.
+- **Device databases will hold copies of campaign names** once the catalog exists. Permanent deletion must then also cover the current one, its backups, and every damaged or unfinished numbered copy that is kept ([ADR 0014](0014-campaign-identity-and-catalog.md)).
 - Text elsewhere that mentions the content, such as a name typed in another record.
 - Copies other people already have.
 

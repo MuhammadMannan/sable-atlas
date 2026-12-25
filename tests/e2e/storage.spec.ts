@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { gatewayTests, storageTests } from '@sable/core/testing';
+import { deviceTests, gatewayTests, storageTests } from '@sable/core/testing';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { backupScenarios, type Stage } from '../storage/backup';
+import { deviceScenarios, type CreationStage } from '../storage/device';
 import type { StoragePage } from '../storage/page';
 import { scenarios } from '../storage/scenarios';
 
@@ -20,6 +21,7 @@ async function openPage(page: Page): Promise<Page> {
 const sharedSuites = {
   'IndexedDB passes the shared storage suite': storageTests,
   'The permission gateway over IndexedDB': gatewayTests,
+  'The device database over IndexedDB': deviceTests,
 };
 
 for (const [title, tests] of Object.entries(sharedSuites)) {
@@ -32,6 +34,45 @@ for (const [title, tests] of Object.entries(sharedSuites)) {
     }
   });
 }
+
+test.describe('The device database in the browser', () => {
+  for (const name of Object.keys(deviceScenarios)) {
+    test(name, async ({ page }) => {
+      await openPage(page);
+      await page.evaluate((item) => window.storagePage.runScenario(item), name);
+    });
+  }
+
+  test('tabs that start together share one ID and no number', async ({ context }) => {
+    const tabs = await Promise.all(
+      [1, 2, 3, 4].map(async () => openPage(await context.newPage())),
+    );
+    const results = await Promise.all(
+      tabs.map((tab) => tab.evaluate(() => window.storagePage.takeNumbers(20))),
+    );
+    expect(new Set(results.map(({ installationId }) => installationId)).size).toBe(1);
+    expect(results.filter(({ created }) => created)).toHaveLength(1);
+    const numbers = results.flatMap((result) => result.numbers).sort((a, b) => a - b);
+    expect(numbers).toEqual(Array.from({ length: 80 }, (_, index) => index + 1));
+  });
+
+  test('closing a tab frees its locks', async ({ page, context }) => {
+    await openPage(page);
+    const other = await openPage(await context.newPage());
+    await other.evaluate(() => window.storagePage.holdDevice());
+    const canRecover = () =>
+      page.evaluate(() =>
+        navigator.locks.request(
+          'sable-device lifetime',
+          { ifAvailable: true },
+          (lock) => lock !== null,
+        ),
+      );
+    expect(await canRecover()).toBe(false);
+    await other.close();
+    await expect.poll(canRecover).toBe(true);
+  });
+});
 
 test.describe('IndexedDB', () => {
   for (const name of Object.keys(scenarios)) {
@@ -174,6 +215,40 @@ test.describe('IndexedDB after restarting the browser', () => {
     // The last edits may have been saved without being reported in time.
     expect(ids.slice(0, reported.length)).toEqual(reported);
   });
+
+  const creation: Record<CreationStage, boolean> = {
+    'before saving the ID': true,
+    'before the marker': true,
+    'after the marker': false,
+  };
+  for (const [stage, createdAgain] of Object.entries(creation)) {
+    restartTest(`a killed browser: creating a device ${stage}`, async ({ start }) => {
+      const { page, kill } = await start();
+      const stopped = page.waitForEvent('console', (message) =>
+        message.text().startsWith('here'),
+      );
+      const creating = page
+        .evaluate(
+          (item) =>
+            window.storagePage.createDeviceAndStop(item, (id) => {
+              console.log(`here ${id}`);
+            }),
+          stage as CreationStage,
+        )
+        .catch(() => 'killed');
+      const [, id] = (await stopped).text().split(' ');
+      kill();
+      expect(await creating).toBe('killed');
+
+      const { page: reopened } = await start();
+      const result = await reopened.evaluate(() => window.storagePage.takeNumbers(1));
+      expect(result).toMatchObject({ created: createdAgain, numbers: [1] });
+      if (createdAgain) expect(result.installationId).not.toBe(id);
+      else expect(result.installationId).toBe(id);
+      const again = await reopened.evaluate(() => window.storagePage.takeNumbers(1));
+      expect(again).toEqual({ ...result, created: false, numbers: [2] });
+    });
+  }
 
   const stages: Record<Stage, 'no-backup' | 'restored'> = {
     'writing the backup': 'no-backup',

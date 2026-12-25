@@ -29,7 +29,7 @@ const migrate = () => openDatabase('main', newer);
 const restore = (newName: string) =>
   restoreBackup({ name: 'main', layout }, newName, migrations, checkContent);
 
-async function databases(): Promise<string[]> {
+export async function databases(): Promise<string[]> {
   return (await indexedDB.databases()).map(({ name }) => name ?? '').sort();
 }
 
@@ -41,7 +41,10 @@ async function failure(opening: ReturnType<typeof openDatabase>): Promise<string
 }
 
 /** Changes a database without the adapter. */
-async function change(name: string, action: (transaction: IDBTransaction) => unknown) {
+export async function change(
+  name: string,
+  action: (transaction: IDBTransaction) => unknown,
+) {
   const database = await request(indexedDB.open(name));
   const transaction = database.transaction([...database.objectStoreNames], 'readwrite');
   await new Promise<void>((resolve, reject) => {
@@ -67,7 +70,7 @@ const realOpen = (...args: Parameters<IDBFactory['open']>) =>
  * Runs an action just before the code under test opens a database with this version, or as it
  * is if there is no version. The code only sees a slow browser.
  */
-function beforeOpening(
+export function beforeOpening(
   name: string,
   version: number | undefined,
   action: () => Promise<void>,

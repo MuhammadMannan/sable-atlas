@@ -14,10 +14,10 @@ const MIGRATION_COPY: &str = "migration.db";
 const BACKUPS: &str = "backups";
 const UNFINISHED_BACKUP: &str = "unfinished.db";
 const LOCK: &str = "campaign.lock";
-const WAIT_FOR_OTHERS: Duration = Duration::from_secs(2);
+pub(super) const WAIT_FOR_OTHERS: Duration = Duration::from_secs(2);
 
-type Error = Box<dyn std::error::Error + Send + Sync>;
-type Result<T> = std::result::Result<T, Error>;
+pub(super) type Error = Box<dyn std::error::Error + Send + Sync>;
+pub(super) type Result<T> = std::result::Result<T, Error>;
 
 /// One open campaign folder. It holds the only connection the app has to that database, so
 /// the app itself never reads while something is being erased.
@@ -546,7 +546,7 @@ fn newest_position(connection: &Connection) -> rusqlite::Result<i64> {
 }
 
 /// Settings every connection needs before it writes anything.
-fn configure(connection: &Connection) -> Result<()> {
+pub(super) fn configure(connection: &Connection) -> Result<()> {
     // Overwrites deleted content with zeros, from the first write on.
     let secure: i64 = connection.query_row("PRAGMA secure_delete = ON", [], |row| row.get(0))?;
     let journal: String =
@@ -563,7 +563,7 @@ fn configure(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn layout_version(connection: &Connection) -> Result<usize> {
+pub(super) fn layout_version(connection: &Connection) -> Result<usize> {
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     Ok(usize::try_from(version)?)
 }
@@ -583,7 +583,7 @@ fn is_intact(connection: &Connection) -> rusqlite::Result<bool> {
     Ok(result == "ok")
 }
 
-fn is_corrupt(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+pub(super) fn is_corrupt(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
     error
         .downcast_ref::<rusqlite::Error>()
         .and_then(rusqlite::Error::sqlite_error_code)

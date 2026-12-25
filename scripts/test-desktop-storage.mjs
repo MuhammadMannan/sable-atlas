@@ -35,14 +35,15 @@ async function check(name, action) {
   }
 }
 
-function start(folder, mode, stopAt = '') {
-  rmSync(join(folder, 'report.json'), { force: true });
+function start(folder, mode, stopAt = '', reportName = 'report.json') {
+  rmSync(join(folder, reportName), { force: true });
   const child = spawn(app, [], {
     env: {
       ...process.env,
       SABLE_TEST_DIR: folder,
       SABLE_TEST_MODE: mode,
       SABLE_TEST_STOP_AT: stopAt,
+      SABLE_TEST_REPORT: reportName,
     },
     stdio: ['ignore', 'ignore', 'inherit'],
   });
@@ -54,12 +55,12 @@ function start(folder, mode, stopAt = '') {
 }
 
 /** Runs one mode to its end and returns its report. */
-async function run(folder, mode, limit = LIMIT) {
-  const { child, ended } = start(folder, mode);
+async function run(folder, mode, limit = LIMIT, reportName = 'report.json') {
+  const { child, ended } = start(folder, mode, '', reportName);
   const timer = setTimeout(() => child.kill('SIGKILL'), limit);
   await ended;
   clearTimeout(timer);
-  const path = join(folder, 'report.json');
+  const path = join(folder, reportName);
   if (!existsSync(path)) throw new Error(`"${mode}" ended without a report`);
   const report = JSON.parse(readFileSync(path, 'utf8'));
   if (report.error) throw new Error(`"${mode}": ${report.error}`);
@@ -157,6 +158,64 @@ for (const point of migrating.map((step) => `migration-${step}`)) {
     },
   );
 }
+
+// --- The device database ------------------------------------------------------------------
+
+/** Its numbered copies, and whether each has its completion marker. */
+const copiesIn = (folder) =>
+  readdirSync(join(folder, 'device'))
+    .filter((name) => name.startsWith('device-'))
+    .sort()
+    .map((name) => [name, existsSync(join(folder, 'device', name, 'complete'))]);
+
+await check(
+  'three copies of the app starting together share one ID and no number',
+  async (folder) => {
+    const reports = await Promise.all(
+      [1, 2, 3].map((copy) =>
+        run(folder, 'device-together', LIMIT, `report-${copy}.json`),
+      ),
+    );
+    equal(new Set(reports.map((report) => report.installationId)).size, 1, 'IDs');
+    equal(reports.filter((report) => report.created).length, 1, 'copies that created it');
+    const numbers = reports.flatMap((report) => report.numbers).sort((a, b) => a - b);
+    const expected = Array.from({ length: 60 }, (_, index) => index + 1);
+    equal(numbers, expected, 'the numbers');
+    equal(copiesIn(folder), [['device-1', true]], 'databases');
+  },
+);
+
+for (const point of ['folder', 'uncommitted', 'committed', 'verified', 'marked']) {
+  await check(
+    `killed at device-${point}: no unfinished database is used`,
+    async (folder) => {
+      // It holds the setup lock when it is killed, so this also shows that the lock is freed.
+      await kill(folder, 'device', 1, `device-${point}`);
+      const finished = point === 'marked';
+      const first = await run(folder, 'device');
+      equal([first.created, first.numbers], [!finished, [1]], 'after the restart');
+      const copies = finished
+        ? [['device-1', true]]
+        : [
+            ['device-1', false],
+            ['device-2', true],
+          ];
+      equal(copiesIn(folder), copies, 'databases');
+      const second = await run(folder, 'device');
+      equal(second, { ...first, created: false, numbers: [2] }, 'the next start');
+    },
+  );
+}
+
+await check('killed while taking numbers: none is given out twice', async (folder) => {
+  const taken = await kill(folder, 'device-numbers', 20);
+  const { created, numbers } = await run(folder, 'device');
+  equal(created, false, 'a new database');
+  const last = Number(taken.at(-1));
+  equal(taken.length, last, 'numbers before the kill');
+  // One more may have been saved without being logged in time.
+  equal([last + 1, last + 2].includes(numbers[0]), true, `${numbers[0]} after ${last}`);
+});
 
 console.log(`${passes} passed, ${failures} failed.`);
 process.exitCode = failures > 0 ? 1 : 0;

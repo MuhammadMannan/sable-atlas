@@ -17,6 +17,6 @@ Each record covers one decision that would be costly to reverse. To change one, 
 | [0011](0011-change-history.md)                   | Change history, conflicts and deletion | Accepted; built, except deletion statuses, assets, links and search                    |
 | [0012](0012-text-and-links.md)                   | Markdown text and internal links       | Accepted, documented only                                                              |
 | [0013](0013-design-system.md)                    | Design system                          | Accepted; tokens, themes, first controls and shell are built; covers aren't            |
-| [0014](0014-campaign-identity-and-catalog.md)    | Campaign identity and catalog          | Accepted, documented only                                                              |
+| [0014](0014-campaign-identity-and-catalog.md)    | Campaign identity and catalog          | Accepted; the device database is built, the rest is documented only                    |
 
 "Documented only" means no code exists for it yet.

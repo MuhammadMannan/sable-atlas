@@ -1,13 +1,15 @@
 //! What the webview may ask for.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use serde::Serialize;
 use tauri::State;
 
 use super::campaign::{Campaign, Cleanup, Loaded, Needed, OpenStatus, SaveStatus, Writes};
-use super::layout::LAYOUTS;
+use super::device::{self, Device};
+use super::layout::{DEVICE_LAYOUTS, LAYOUTS};
 
 type Result<T> = std::result::Result<T, String>;
 type OpenCampaigns = HashMap<String, Campaign>;
@@ -43,7 +45,7 @@ impl Storage {
     }
 
     pub(super) fn open(&self, id: &str, layouts: Vec<String>) -> Result<OpenStatus> {
-        if !is_campaign_id(id) {
+        if !is_uuid(id) {
             return Err("The campaign ID isn't valid.".into());
         }
         let mut campaigns = self.campaigns();
@@ -61,8 +63,53 @@ impl Storage {
     }
 }
 
-/// The ID becomes a folder name, so only a lowercase UUID will do.
-fn is_campaign_id(id: &str) -> bool {
+/// The device database of this copy of the app, once it is open.
+pub struct DeviceStorage {
+    pub(super) root: PathBuf,
+    open: Mutex<Option<Device>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedDevice {
+    status: device::Status,
+    installation_id: Option<String>,
+    created: bool,
+}
+
+impl DeviceStorage {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            open: Mutex::default(),
+        }
+    }
+
+    pub(super) fn device(&self) -> MutexGuard<'_, Option<Device>> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn open(&self, root: &Path, layouts: &[&str], id: &str) -> Result<OpenedDevice> {
+        let mut open = self.device();
+        // The page may have been reloaded without closing it.
+        let (status, created) = if open.is_some() {
+            (device::Status::Open, false)
+        } else {
+            let opened = Device::open(root, layouts, id, device::WAIT_FOR_SETUP)
+                .map_err(|error| error.to_string())?;
+            *open = opened.device;
+            (opened.status, opened.created)
+        };
+        Ok(OpenedDevice {
+            status,
+            installation_id: open.as_ref().map(|device| device.installation_id.clone()),
+            created,
+        })
+    }
+}
+
+/// A campaign ID becomes a folder name, so only a lowercase UUID will do.
+pub(super) fn is_uuid(id: &str) -> bool {
     id.len() == 36
         && id.char_indices().all(|(index, char)| match index {
             8 | 13 | 18 | 23 => char == '-',
@@ -144,13 +191,31 @@ pub fn finish_erasing(storage: State<Storage>, campaign: &str) -> Result<Cleanup
     storage.with(campaign, |open| open.clean_up())
 }
 
+/// `proposed_id` becomes the installation ID only if this creates the database.
+#[tauri::command(async)]
+pub fn open_device(storage: State<DeviceStorage>, proposed_id: &str) -> Result<OpenedDevice> {
+    storage.open(&storage.root, DEVICE_LAYOUTS, proposed_id)
+}
+
+#[tauri::command(async)]
+pub fn take_change_number(storage: State<DeviceStorage>) -> Result<i64> {
+    let mut open = storage.device();
+    let device = open.as_mut().ok_or("The device database isn't open.")?;
+    device.take_number().map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn close_device(storage: State<DeviceStorage>) {
+    *storage.device() = None;
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_campaign_id;
+    use super::is_uuid;
 
     #[test]
     fn only_a_lowercase_uuid_can_name_a_folder() {
-        assert!(is_campaign_id("0b9d6f0e-3c1a-4e52-9f7b-2d8c5a1e4f60"));
+        assert!(is_uuid("0b9d6f0e-3c1a-4e52-9f7b-2d8c5a1e4f60"));
         for id in [
             "",
             "..",
@@ -160,7 +225,7 @@ mod tests {
             "0b9d6f0e-3c1a-4e52-9f7b-2d8c5a1e4f600",
             "0b9d6f0e03c1a04e5209f7b02d8c5a1e4f60",
         ] {
-            assert!(!is_campaign_id(id), "{id}");
+            assert!(!is_uuid(id), "{id}");
         }
     }
 }

@@ -1,6 +1,6 @@
 # 0014: Campaign identity and the campaign catalog
 
-Status: accepted, 2026-12-25. **Documented only.** Implementation starts in Phase 1B ([plan](../phase-1-plan.md)). Changed in Phase 1B.3a: archiving is kept on the device instead of in the campaign, and the backup gate also blocks the device database's first layout.
+Status: accepted, 2026-12-25. **The device database, its installation ID and its change counter are built (Phase 1B.3b-1), but nothing in the app opens them yet.** The catalog, archiving, recovery and everything else here are documented only ([plan](../phase-1-plan.md)).
 
 ## Context
 
@@ -62,9 +62,109 @@ One small database on each device, separate from every campaign:
 | Catalog: campaign ID, name, cover, last opened, and the revision these were copied from | Rebuilt from the campaigns, except last opened |
 | Archived state                                                                          | Lost. The campaign returns to the main list    |
 | Which member this device is in each campaign                                            | Recovered as described above                   |
-| Installation ID and change counter                                                      | Replaced together, so no pair is used twice    |
+| Installation ID and change counter                                                      | Both are replaced, so no pair is used twice    |
 
-On desktop it is a small SQLite file owned by Rust. In the browser it is its own IndexedDB database.
+On desktop it is a small SQLite file owned by Rust. In the browser it is its own IndexedDB database. It is reached only through one trusted module, never by a screen or a player's connection. **The code is in `device.rs` and in `device.ts` beside each store.**
+
+Both platforms have the same four tables at layout 1:
+
+| Table          | Contents                                                                                                           |
+| -------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `installation` | One row: the installation ID and the last number used                                                              |
+| `catalog`      | Campaign ID, state (`creating`, `check` or `ready`), name, cover, and the revisions they were copied from          |
+| `notes`        | Campaign ID, which member this device is, and when it was last opened                                              |
+| `archived`     | Campaign ID, member and date. An empty member means the whole installation, until members can be told apart safely |
+
+Only `installation` is used so far.
+
+### Which database is current
+
+Each copy of the database has a number. **The current one is the highest number that has a completion marker.**
+
+|          | Desktop                        | Browser                                  |
+| -------- | ------------------------------ | ---------------------------------------- |
+| Database | `device/device-1/device.db`    | `sable-device-1`                         |
+| Marker   | Empty file `device-1/complete` | Empty database `sable-device-1-complete` |
+
+- The marker is separate, so it survives damage to the database.
+- **A copy without a marker is never used**, and its number is never used again.
+- **If the current copy is damaged or missing, the app says so. It never falls back to a lower number**, because older data would then silently replace newer data.
+- Nothing is renamed, replaced or deleted. Removing unfinished copies belongs to recovery, which holds the locks for it.
+- If the list of copies can't be read, opening fails. It doesn't guess that there are none.
+
+### Making a database current
+
+The first database and, later, a recovered one are made in the same order, while holding the setup lock:
+
+| Step           | Desktop                                                                                                                          | Browser                                                                                                 |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| 1. Build       | A new folder with the next number. Tables, ID and layout version in one transaction with `synchronous=FULL`                      | A new database with the next number. The browser creates its stores in one transaction                  |
+| 2. Commit      | The commit returns                                                                                                               | The ID is saved in a transaction that asks for `durability: 'strict'`. Only its `complete` event counts |
+| 3. Close       | Closing moves the log into the database. If the log isn't gone or empty, creation fails                                          | The connection closes                                                                                   |
+| 4. Verify      | Reopened as an existing file: `integrity_check`, layout, tables, and the same ID. Closed again                                   | Reopened as an existing database: stores, one valid row, and the same ID. Closed again                  |
+| 5. Synchronize | The database file, its folder, the folder above and the app's data folder                                                        | Not available to web pages                                                                              |
+| 6. Mark        | The marker is created with "only if it doesn't exist", which is one atomic step. Then the marker and its folder are synchronized | The marker database is created, then a second strict transaction asks for it to be flushed              |
+
+| Stopped                            | At the next start                                                                          |
+| ---------------------------------- | ------------------------------------------------------------------------------------------ |
+| Before step 6                      | There is no marker, so the copy is ignored. Nobody was ever given its ID                   |
+| While the marker is being created  | It exists or it doesn't. Its content doesn't matter, and the database was already finished |
+| After the marker, before the reply | The copy is current and is opened normally                                                 |
+
+**What this guarantees:** if the app or browser is killed, the database is either complete and current or not used at all. The tests kill both at these points.
+
+**What it doesn't:**
+
+- **Sudden power loss isn't tested.** On macOS and Linux the order above should hold, if the disk really writes what it confirms. Windows has no call for synchronizing a folder, so there the app relies on NTFS keeping its own records in order.
+- **Browsers treat strict durability as a request.** After a power cut, a marker could be missing although its database was used. The app would then make a new database, and the notes in the old one would stay on disk but unused. An unfinished database would still not be chosen, unless the browser kept the marker but lost earlier, confirmed data. Verification at the next start would then report damage.
+
+### Locks
+
+All locks are taken in this order, which prevents deadlocks. On desktop they are locks on empty files that are never deleted. In the browser they are Web Locks.
+
+| Lock                          | Kind                                              | Taken                                                     | Released                                                     | If someone else has it                                          |
+| ----------------------------- | ------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------- |
+| **Setup**                     | Exclusive                                         | Before looking for the database                           | Once it is open, or refused. Recovery keeps it until the end | Wait up to 5 seconds, then report `busy`                        |
+| **Lifetime**                  | Shared                                            | Before the setup lock is released                         | When the database closes                                     | Report `being-recovered` at once                                |
+| **Recovery** (planned)        | The lifetime lock, exclusive                      | After the setup lock, with the app's own database closed  | When recovery ends                                           | Refuse at once, and ask for other windows to be closed          |
+| **Campaign update** (planned) | Exclusive, one per campaign, in the device folder | Before a marker is saved in the catalog                   | After the new details are copied                             | An edit waits up to 5 seconds, then is refused. Repair skips it |
+| **Open campaign**             | Exclusive, `campaign.lock`, desktop only          | When a campaign opens ([ADR 0003](0003-local-storage.md)) | When it closes                                               | Report `in-use` at once                                         |
+
+| Situation                  | What happens                                                                                                                                                                                      |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Normal start**           | Setup, lifetime, find or create, check, release setup. The lifetime lock stays                                                                                                                    |
+| **Several start together** | One gets the setup lock and creates the database. The others wait, then find it, so all share one ID                                                                                              |
+| **Campaign update**        | Campaign update lock, save the marker, save the campaign, copy the details, clear the marker, release. On desktop this also covers creating a campaign, whose own folder and lock don't exist yet |
+| **Recovery**               | Setup, then the exclusive lifetime lock. While it runs, nothing else can start, and it can't begin while anything has the database open                                                           |
+| **The process dies**       | The system or browser frees its locks. Windows may take a moment, which the wait for the setup lock covers. Catalog markers and the completion marker say what was unfinished                     |
+| **Locks don't work**       | On a disk without file locks, or a page without HTTPS or localhost, the database isn't opened                                                                                                     |
+
+- **Several copies of the desktop app may run at once.** They share this database, but only one can open a given campaign.
+- In the browser, closing resolves only after the lock is free, because browsers release it a moment later.
+- A migration also needs the exclusive lifetime lock. Desktop has no migration for this database.
+
+### Damaged databases
+
+**Opening checks before anything can write, and refuses without changing the database or its log.**
+
+SQLite normally tidies up when the last connection closes: it moves the log (`-wal`) into the database and deletes the log. On a damaged database that would change both files and could destroy the only good copy of recent changes. Therefore:
+
+1. A missing file is reported before SQLite could create one. The file is opened without permission to create it.
+2. `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` is switched on right after opening, before the first read.
+3. The layout version, `PRAGMA integrity_check`, the tables and the installation row are read.
+4. Only if all are fine are the write settings applied and normal closing switched back on.
+
+SQLite may still create an empty log or change the shared-memory file (`-shm`). That file only indexes the log and is rebuilt from it. A test compares every other file byte by byte.
+
+**Recovery (planned, 1B.3b-3) works on copies:**
+
+1. Hold the setup lock and the exclusive lifetime lock, with the app's own database closed.
+2. Copy `device.db`, `device.db-wal` and, if there is one, `device.db-journal` byte by byte into a new numbered folder. **SQLite isn't used for this**, because it could change the original. The `-shm` file isn't copied: a copy could be out of date, and SQLite rebuilds it.
+3. Compare checksums of the originals before and after copying, and of the copies. If they differ, another program is writing, so stop.
+4. Open only the copies, and read what is still readable. SQLite ignores the log from its first damaged entry on, so the report must say that recent changes may be lost.
+5. Build the new database, then verify and mark it as above. The original folder stays as it was, and is never deleted automatically.
+
+A browser gives no access to its files. There, recovery reads what the browser still returns, in a read-only transaction. A browser may discard a damaged database by itself, and the app can't prevent that. The marker then shows that something is missing.
 
 ### Keeping the catalog right
 
@@ -87,7 +187,11 @@ The app lists the campaign folders or databases that exist, reads only each camp
 
 ### The change counter
 
-The counter is increased in one step in the device database, so tabs and windows never get the same number. Gaps are harmless. **It is information only.** Restoring or cloning a computer can repeat numbers, so synchronization must identify changes by change ID. Command IDs are random, one for each action, and the store checks them in the step that saves.
+Each number is taken and saved in one write transaction, so tabs and windows never get the same one. A crash can skip a number, which is harmless.
+
+**A recovered or restored device database never continues an old counter.** It gets a new random installation ID, and its counter starts at 1. Nothing can prove that a saved counter is the latest, and jumping ahead by some amount only makes a repeat less likely. The ID gives no access, so replacing it loses nothing.
+
+**The counter is information only.** Changes are identified by their change ID, a random UUID that needs neither the ID nor the counter. Cloning a computer repeats both, but new change IDs are still random. Within a campaign, the store refuses a local change whose ID is already used. Before synchronization is built, `receive` must also compare the content of a change whose ID it already has, instead of assuming that it is the same. Command IDs are random, one for each action, and the store checks them in the step that saves.
 
 ## The IndexedDB backup gate
 
@@ -95,16 +199,17 @@ The counter is increased in one step in the device database, so tabs and windows
 
 There are two kinds of IndexedDB database, each with its own layout number:
 
-|               | Campaign database                | Device database                            |
-| ------------- | -------------------------------- | ------------------------------------------ |
-| How many      | One for each campaign            | One for each browser profile               |
-| Contains      | The only live copy of a campaign | An index, and this device's own notes      |
-| Layout today  | 1, unchanged by this ADR         | Doesn't exist. **Blocked by the gate too** |
-| Second layout | **Blocked by the gate**          | **Blocked by the gate**                    |
+|               | Campaign database                | Device database                       |
+| ------------- | -------------------------------- | ------------------------------------- |
+| How many      | One for each campaign            | One for each browser profile          |
+| Contains      | The only live copy of a campaign | An index, and this device's own notes |
+| Layout today  | 1, unchanged by this ADR         | 1, not used by the app yet            |
+| Second layout | **Blocked by the gate**          | **Blocked by the gate**               |
 
-**The device database waits for the gate as well:**
+**The device database waited for the gate as well.** Its installation ID and notes can't all be made again, so its first layout wasn't added until the backup from Phase 1B.3a was implemented, tested and merged ([ADR 0003](0003-local-storage.md)).
 
-- **It may not be added, not even at its first layout, until backup-before-migration is implemented, tested and merged.** Creating an empty database migrates nothing, but its installation ID, counter and notes can't all be made again, so its first layout must not ship without a safe way to a second. Phase 1B.3a builds the backup ([ADR 0003](0003-local-storage.md)). Adding the device database is a separate step that needs its own approval.
+- **Before either platform gets a second device layout,** all of this is needed: a merged and tested backup and migration for the device database on desktop, the real migration tested on databases saved by the released layout 1, failure and kill tests at every step, and separate approval. ADR 0003 lists what exists today.
+- The empty marker databases hold no data and never change layout.
 - The campaign database keeps layout 1 and its three stores, and campaign content keeps schema version 1.
 - The gate exists because a failed migration could destroy the only copy of a campaign. The device database must never hold the only copy of campaign content. **Campaign data may not be put there to avoid changing the campaign layout.**
 

@@ -11,9 +11,9 @@ use rusqlite::Connection;
 use tauri::{AppHandle, State};
 
 use super::campaign::OpenStatus;
-use super::commands::Storage;
+use super::commands::{DeviceStorage, OpenedDevice, Storage};
 use super::faults;
-use super::layout::LAYOUTS;
+use super::layout::{DEVICE_LAYOUTS, LAYOUTS};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -47,7 +47,8 @@ pub fn test_log(line: &str) -> Result<()> {
 
 #[tauri::command]
 pub fn test_report(app: AppHandle, report: &str) -> Result<()> {
-    fs::write(folder().join("report.json"), report).map_err(|error| error.to_string())?;
+    let name = std::env::var("SABLE_TEST_REPORT").unwrap_or_else(|_| "report.json".into());
+    fs::write(folder().join(name), report).map_err(|error| error.to_string())?;
     app.exit(0);
     Ok(())
 }
@@ -123,6 +124,31 @@ pub fn test_raw(storage: State<Storage>, campaign: &str) -> Result<BTreeMap<Stri
     let folder = storage.root.join(campaign);
     read_files(&folder, &folder, &mut found).map_err(|error| error.to_string())?;
     Ok(found)
+}
+
+/// Opens a separate device database, named after `device`.
+#[tauri::command(async)]
+pub fn test_open_device(
+    storage: State<DeviceStorage>,
+    device: &str,
+    proposed_id: &str,
+) -> Result<OpenedDevice> {
+    storage.open(&storage.root.join(device), DEVICE_LAYOUTS, proposed_id)
+}
+
+/// Returns once this many copies of the app have called it, so they go on at the same time.
+#[tauri::command(async)]
+pub fn test_wait_for_others(copies: usize) -> Result<()> {
+    test_log("ready")?;
+    let log = folder().join("log.txt");
+    for _ in 0..6000 {
+        let text = fs::read_to_string(&log).map_err(|error| error.to_string())?;
+        if text.lines().filter(|line| *line == "ready").count() >= copies {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    Err("the other copies never started".into())
 }
 
 fn read_files(
