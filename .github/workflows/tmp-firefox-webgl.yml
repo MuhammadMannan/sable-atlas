@@ -1,0 +1,58 @@
+# Temporary diagnosis on its own branch. Never merged. Separate from ci.yml, which is unchanged.
+name: Diagnose Firefox WebGL
+on:
+  push:
+    branches: [diagnose/firefox-webgl]
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: ${{ matrix.mode }} ${{ matrix.machine }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [sequential, concurrent]
+        machine: [1, 2, 3, 4, 5, 6, 7, 8]
+        include:
+          - { mode: suite, machine: 1 }
+          - { mode: suite, machine: 2 }
+          - { mode: suite, machine: 3 }
+          - { mode: delayed, machine: 1 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci
+      - run: npx playwright install --with-deps firefox
+      - name: Machine
+        run: |
+          mkdir -p diagnosis
+          { echo "image $ImageOS $ImageVersion"; uname -a; lscpu | head -20; free -m; df -h /; uptime
+            dpkg -l | grep -E 'mesa|libllvm|libgl|xvfb' | cut -c1-110; } | tee diagnosis/machine.txt
+      - name: Launch repeatedly
+        if: matrix.mode != 'suite'
+        run: xvfb-run -a node .github/diagnostics/firefox-webgl.mjs ${{ matrix.mode }} 12
+      # The real tests and command from ci.yml, unmodified. Each run is counted; none is retried.
+      - name: Run the real tests repeatedly
+        if: matrix.mode == 'suite'
+        env: { DEBUG: 'pw:browser' }
+        run: |
+          failed=0
+          for i in 1 2 3 4 5 6; do
+            if [ "$i" -gt 1 ]; then
+              rm -rf ~/.cache/mesa_shader_cache*; sync; echo 3 | sudo tee /proc/sys/vm/drop_caches
+            fi
+            if xvfb-run -a npm run test:e2e -- --project=firefox > "diagnosis/suite-$i.log" 2>&1
+            then echo "suite run $i: pass"
+            else echo "suite run $i: FAIL"; failed=$((failed + 1)); cp -r test-results "diagnosis/results-$i"; fi
+            grep -E '✓|✘' "diagnosis/suite-$i.log" || true
+          done
+          echo "suite: $failed of 6 runs failed"
+          [ "$failed" -eq 0 ]
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: diagnosis-${{ matrix.mode }}-${{ matrix.machine }}
+          path: diagnosis
