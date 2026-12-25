@@ -234,6 +234,9 @@ These fill gaps found while building the in-memory store. Every database must fo
 - **What counts as the same command.** A retry matches if its operations are the same: targets, parents, actions and values. Trusted code builds a retry again, so the change ID, order, time and checks may differ. The in-memory store compares the operations with the history, so it needs no digest.
 - **Received commands** are recorded too, so retrying one on this device gives "already saved". If this device already has that actor and command ID, its own record stays.
 - **Deleted records can't be edited.** A change to a section of a deleted record is refused unless the same change set restores the record.
+- **Deleting a conflicted section or header** ends the conflict without choosing a side. The tombstone names every current version, and all of them stay in history. The stored record lists them in `restorable` and shows the first one. A version that another in the list replaced is left out.
+- **Restoring is a normal edit** that names the tombstone as its parent and writes the content and audience the person chose. If `restorable` has more than one entry, trusted code must ask which version to use, because their audiences can differ too. It must not quietly restore the one shown.
+- **Restoring a record doesn't change its sections**, so a section that was in conflict when the record was deleted is in conflict again.
 - **A record deletion must cover every current version of every section**, including deleted and erased sections and each side of a conflict.
 - **Any uncovered section change counts as an unresolved edit**, including a deletion of that section. Once the record is restored, the edit is an ordinary current version of its section.
 - **Erasing a record also writes its covered sections.** The erasure becomes their current version, so a new edit names it as its parent.

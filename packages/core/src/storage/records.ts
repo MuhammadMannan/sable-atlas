@@ -24,19 +24,24 @@ export type HeaderValue = {
 /** What a change writes to a part. `data` is plain JSON, checked by record type elsewhere. */
 export type PartValue = { audience: Audience; data: unknown };
 
-/** `revision` is the change ID of the main version. `deletedAt` means it can be restored. */
+/**
+ * Present only while something is deleted but can be restored. `restorable` names every
+ * version the deletion ended, by change ID. The record shows the first one. If there are
+ * more, the person must choose what to restore: the others are in the change history.
+ */
+export type Deletion = { deletedAt: string; restorable: string[] };
+
+/** `revision` is the change ID of the main version. */
 export type RecordHeader = HeaderValue & {
   id: string;
   revision: string;
-  deletedAt?: string;
-};
+} & Partial<Deletion>;
 
 export type RecordPart = PartValue & {
   recordId: string;
   key: string;
   revision: string;
-  deletedAt?: string;
-};
+} & Partial<Deletion>;
 
 /** What is left after permanent deletion. */
 export type ErasedHeader = {

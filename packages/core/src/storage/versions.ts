@@ -93,15 +93,21 @@ export function withAncestors(versions: Versions, changeIds: string[]): Set<stri
   return found;
 }
 
-/** A version's content. A tombstone keeps what it deleted, unless that was erased. */
-function contentOf(versions: Versions, changeId: string): Version['value'] {
+/**
+ * The versions whose content a version holds: itself, or for a tombstone every version it
+ * deleted. Leaves out erased versions, and any that another one in the list replaced.
+ */
+function contentVersions(versions: Versions, changeId: string): string[] {
   const version = versions.get(changeId);
-  if (version?.action !== 'tombstone') return version?.value;
-  for (const parent of version.parents) {
-    const content = contentOf(versions, parent);
-    if (content) return content;
-  }
-  return undefined;
+  if (version?.value) return [changeId];
+  if (version?.action !== 'tombstone') return [];
+  const found = [
+    ...new Set(version.parents.flatMap((parent) => contentVersions(versions, parent))),
+  ];
+  return found.filter(
+    (id) =>
+      !found.some((other) => other !== id && withAncestors(versions, [other]).has(id)),
+  );
 }
 
 /**
@@ -135,8 +141,12 @@ export function buildRecord(
       if (changeId !== revision) conflicts.push({ target, changeId });
     }
     const version = versions.get(revision);
-    const deleted = version && version.action !== 'put' ? { deletedAt: version.at } : {};
-    return { revision, deleted, content: contentOf(versions, revision) };
+    const restorable = contentVersions(versions, revision);
+    const deleted =
+      version && version.action !== 'put' ? { deletedAt: version.at, restorable } : {};
+    const [shown] = restorable;
+    const content = shown === undefined ? undefined : versions.get(shown)?.value;
+    return { revision, deleted, content };
   };
 
   const main = settle(

@@ -168,6 +168,12 @@ async function content(device: Device, key: string): Promise<unknown> {
   return found && 'data' in found ? found.data : undefined;
 }
 
+/** The versions a deleted section can be restored from. */
+async function restorable(device: Device, key: string): Promise<string[] | undefined> {
+  const found = (await read(device)).parts.find((item) => item.key === key);
+  return found && 'restorable' in found ? found.restorable : undefined;
+}
+
 /** What the history still holds for one version of a section. */
 async function recovered({ store }: Device, key: string, version: ChangeSet) {
   const saved = (await store.history(RECORD)).find(
@@ -765,6 +771,66 @@ test('a section deletion and an offline edit are both kept', async (open) => {
   await expectCurrent(first.device, part('body'), [first.edit, deletion]);
   const body = (await read(first.device)).parts.find(({ key }) => key === 'body');
   equal(body && 'deletedAt' in body, true, 'shown as deleted');
+});
+
+test('deleting a conflicted section keeps every version restorable', async (open) => {
+  const { base, devices } = await diverged(open, ['A', 'B']);
+  const [first, second] = devices;
+  if (!first || !second) throw new Error('two devices are needed');
+  const { device, edit: editA } = first;
+  const { edit: editB } = second;
+  await deliver(device, editB);
+  const oneSide = change([removePart('tombstone', 'body', [editA.changeId])]);
+  await refused(device, oneSide, part('body'), [editA, editB]);
+
+  const both = [editA.changeId, editB.changeId];
+  const deletion = change([removePart('tombstone', 'body', both)]);
+  await save(device, deletion);
+  await expectCurrent(device, part('body'), [deletion]);
+  equal((await read(device)).conflicts, [], 'the conflict index');
+  equal(await restorable(device, 'body'), both, 'the versions to choose from');
+  equal(await recovered(device, 'body', editA), 'by A', 'version A');
+  equal(await recovered(device, 'body', editB), 'by B', 'version B');
+
+  // Restoring writes what the person chose, here the version that isn't shown first.
+  const choice = await recovered(device, 'body', editB);
+  const restored = change([putPart('body', [deletion.changeId], choice)]);
+  await save(device, restored);
+  await expectCurrent(device, part('body'), [restored]);
+  equal(await content(device, 'body'), 'by B', 'the restored section');
+  equal(await restorable(device, 'body'), undefined, 'choices after restoring');
+  equal(await recovered(device, 'body', editA), 'by A', 'version A after restoring');
+
+  // The other device ends up the same.
+  await deliver(second.device, editA, deletion);
+  equal(await restorable(second.device, 'body'), both, 'the choices on B');
+  await deliver(second.device, restored);
+  await expectCurrent(second.device, part('body'), [restored]);
+  equal(await recovered(second.device, 'body', base), 'original', 'the first version');
+});
+
+test('deleting an offline edit again restores the edit, not what it replaced', async (open) => {
+  const { base, devices } = await diverged(open, ['A']);
+  const [first] = devices;
+  if (!first) throw new Error('a device is needed');
+  const deletion = change([removePart('tombstone', 'body', [base.changeId])]);
+  await deliver(first.device, deletion);
+  const both = [deletion.changeId, first.edit.changeId];
+  await save(first.device, change([removePart('tombstone', 'body', both)]));
+  equal(await content(first.device, 'body'), 'by A', 'the version shown');
+  equal(await restorable(first.device, 'body'), [first.edit.changeId], 'the choices');
+});
+
+test('restoring a deleted record brings back a conflict in its section', async (open) => {
+  const { base, devices } = await diverged(open, ['A', 'B']);
+  const [first, second] = devices;
+  if (!first || !second) throw new Error('two devices are needed');
+  const { device } = first;
+  await deliver(device, second.edit);
+  const covers = coverAll(['name', base], ['body', first.edit], ['body', second.edit]);
+  const deletion = change([removeRecord('tombstone', [base.changeId], covers)]);
+  await save(device, deletion, change([putHeader([deletion.changeId])]));
+  await expectCurrent(device, part('body'), [first.edit, second.edit]);
 });
 
 // --- Safe retries -------------------------------------------------------------------------

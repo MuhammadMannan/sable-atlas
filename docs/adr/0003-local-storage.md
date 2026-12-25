@@ -17,7 +17,8 @@ type RecordHeader = {
   status: 'draft' | 'published';
   createdBy: string; // drafts are visible to their author
   revision: string; // change ID of the main version, ADR 0011
-  deletedAt?: string;
+  deletedAt?: string; // parts have these two as well
+  restorable?: string[]; // the versions a deletion ended, ADR 0011
 };
 
 type RecordPart = {
