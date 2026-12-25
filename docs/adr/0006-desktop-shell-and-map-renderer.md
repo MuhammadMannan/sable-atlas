@@ -71,7 +71,7 @@ The CI workflow runs the drawing checks on macOS, Windows and Linux. Results of 
 | Headless, with a virtual display (Xvfb)                   | Works, through `llvmpipe` |
 | Normal window, with a virtual display (Xvfb)              | Works, through `llvmpipe` |
 
-Firefox on Linux needs a display to create a WebGL context, even when headless. The image already has Mesa's software renderer, so CI only adds `xvfb-run`.
+Firefox on Linux needs a display to create a WebGL context, even when headless. The image already has Mesa's software renderer, so CI runs the tests with `xvfb-run`. **The display is required, but it isn't always enough**, as described under "Firefox's first start".
 
 ### Follow-up CI run
 
@@ -86,6 +86,35 @@ Results of [run 51700570882](https://github.com/MuhammadMannan/sable-atlas/actio
 | Firefox browser tests  | Passed                        |
 | WebKit browser tests   | Passed                        |
 | DCO check              | Passed                        |
+
+### Firefox's first start
+
+Firefox later failed again in CI, with the display in place. When it starts on Linux, a helper program (`glxtest`) checks the graphics, and Firefox waits at most 4 seconds for it. If the helper is late, that browser has no WebGL until it is restarted. The first start on a new CI machine is the slow one, probably because Mesa's large libraries are read from disk for the first time.
+
+[Diagnosis](https://github.com/MuhammadMannan/sable-atlas/actions/runs/51716166213) on 20 new machines, without retries:
+
+| Test                                            | WebGL failed                             |
+| ----------------------------------------------- | ---------------------------------------- |
+| First start, one Firefox at a time              | 1 of 8 machines                          |
+| First start, two at once                        | 1 of 8 machines                          |
+| First run of our browser tests                  | 1 of 3 machines                          |
+| Every later start or test run on those machines | 0 of 776 starts, 0 of 15 test runs       |
+| Helper delayed on purpose by 0, 2 or 3 seconds  | 0 of 12 starts                           |
+| Helper delayed on purpose by 5 or 6 seconds     | 8 of 8 starts, with the same WebGL error |
+
+Running two at once made no measurable difference.
+
+**CI therefore starts Firefox once and closes it before the tests.** This warm-up isn't a test. It logs the helper's time, any timeout and any WebGL error, and a failed warm-up is shown as an error on its own step. The tests then run once, without retries, and must pass by themselves.
+
+Validation on 80 new machines, in [two](https://github.com/MuhammadMannan/sable-atlas/actions/runs/51717027203) [runs](https://github.com/MuhammadMannan/sable-atlas/actions/runs/51717589177) of 40. The second run used the final script, which also logs the WebGL error:
+
+| Result                                         | Machines |
+| ---------------------------------------------- | -------- |
+| Warm-up hit the time limit and had no WebGL    | 12 of 80 |
+| Tests failed because of the time limit         | 0 of 80  |
+| **Tests failed for another reason, see below** | 1 of 80  |
+
+**One rare failure is not explained or fixed.** On one machine the helper had answered in time, but Firefox's first attempt to create a WebGL context failed inside the graphics driver (`tryNativeGL`, with no further reason). The other Firefox on that machine drew correctly. The warm-up can't prevent this, so the Firefox job may still fail occasionally. Don't hide it with retries: the test output now includes Firefox's full message, which tells the two failures apart.
 
 **CI shows that maps draw correctly, not that they draw fast.** It doesn't measure frame rate, and its machines don't represent real Windows or Linux hardware.
 

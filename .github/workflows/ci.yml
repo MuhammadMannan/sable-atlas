@@ -38,6 +38,14 @@ jobs:
         with: { node-version-file: .nvmrc, cache: npm }
       - run: npm ci
       - run: npx playwright install --with-deps ${{ matrix.browser }}
+      # The first start on a new machine can be too slow for Firefox's graphics probe, which
+      # leaves that browser without WebGL (ADR 0006). This isn't a test, and its result is
+      # shown separately. The tests below run once and must pass by themselves.
+      - name: Warm up Firefox (not a test)
+        if: matrix.browser == 'firefox'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: xvfb-run -a node scripts/warm-up-firefox.mjs
       # Firefox on Linux can't create a WebGL context without a display, even when headless
       # (ADR 0006). Mesa then draws in software, because these machines have no GPU.
       - run: ${{ matrix.browser == 'firefox' && 'xvfb-run -a' || '' }} npm run test:e2e -- --project=${{ matrix.browser }}
