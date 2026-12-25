@@ -1,6 +1,6 @@
 # 0006: Tauri 2 for desktop and PixiJS for maps
 
-Status: accepted on macOS, 2026-12-24. **Windows and Linux are untested.**
+Status: accepted, 2026-12-24. The drawing checks pass on macOS (locally), and on Windows and Linux (in CI). **Speed on Windows and Linux is untested.**
 
 ## Context
 
@@ -49,7 +49,31 @@ No setting we tried makes a covered window draw, so a check that waits for frame
 - The frame rate diagnostic reports when no frame is drawn for 15 seconds. If macOS suspends the page first, it can't report until the window is visible again.
 - The test-only desktop build stops itself with an error after 90 seconds, from a native thread, if the page never reports. It also disables throttling. The real app does neither.
 
-The CI workflow runs the drawing checks on macOS, Windows and Linux. **It hasn't run yet**, so it proves nothing so far. CI machines have no real GPU, so it will never show frame rate.
+### First CI run
+
+The CI workflow runs the drawing checks on macOS, Windows and Linux. Results of [the first run](https://github.com/MuhammadMannan/sable-atlas/actions/runs/51672462390), for commit `d648dda`:
+
+| Job                    | Result                                                  |
+| ---------------------- | ------------------------------------------------------- |
+| Windows desktop        | Passed, 7 of 7 drawing checks                           |
+| Linux desktop          | Passed, 7 of 7 drawing checks                           |
+| Chromium browser tests | Passed                                                  |
+| WebKit browser tests   | Passed                                                  |
+| Firefox browser tests  | **Failed:** WebGL didn't start, so no drawing check ran |
+| macOS desktop          | **Not verified:** GitHub had no macOS machine available |
+
+**The Firefox failure came from the test machine, not from our drawing code.** Its error was `Exhausted GL driver options`. We compared setups on the same CI image:
+
+| Setup                                                     | WebGL in Firefox          |
+| --------------------------------------------------------- | ------------------------- |
+| Headless, no display                                      | Fails                     |
+| Same, with more Mesa packages, or software drawing forced | Fails                     |
+| Headless, with a virtual display (Xvfb)                   | Works, through `llvmpipe` |
+| Normal window, with a virtual display (Xvfb)              | Works, through `llvmpipe` |
+
+Firefox on Linux needs a display to create a WebGL context, even when headless. The image already has Mesa's software renderer, so CI only adds `xvfb-run`.
+
+CI machines draw in software, so CI never shows real frame rates.
 
 ## Consequences
 
