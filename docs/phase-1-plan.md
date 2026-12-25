@@ -1,6 +1,6 @@
 # Phase 1 plan
 
-This plan details Phase 1 of the [roadmap](roadmap.md), which stays authoritative for scope and order. **Nothing here is built yet.** The decisions behind it are in the [ADRs](adr/README.md), mainly 0003, 0004, 0011 and 0012.
+This plan details Phase 1 of the [roadmap](roadmap.md), which stays authoritative for scope and order. **PR 2 adds the core records, change history and in-memory store. Nothing else here is built yet.** The decisions behind it are in the [ADRs](adr/README.md), mainly 0003, 0004, 0011 and 0012.
 
 ## First usable slice
 
