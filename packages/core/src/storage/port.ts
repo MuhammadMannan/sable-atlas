@@ -36,7 +36,10 @@ export type Scope = { by: 'all' } | { by: 'record'; recordId: string };
  * Expected failures are results. A rejected promise means the write was not saved.
  */
 export interface StoragePort {
-  /** Records in the order asked for. Unknown IDs are left out. */
+  /**
+   * Records in the order asked for. Unknown IDs are left out. All are from the same moment,
+   * because the gateway reads a person's access together with what they ask for.
+   */
   get(ids: string[]): Promise<StoredRecord[]>;
   query(query: IndexedQuery): Promise<StoredRecord[]>;
   /** Every change that touched a record, oldest first. Holds all versions of a conflict. */

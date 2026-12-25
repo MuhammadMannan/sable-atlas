@@ -108,6 +108,8 @@ interface AssetPort {
 - **A second copy of the app** can't open the same campaign. A lock file prevents it, and the system frees the lock after a crash.
 - **Damaged and newer databases** are reported and not changed. Reading a newer one can leave an empty log file beside it.
 
+**Not verified:** sudden power loss, and how long a large campaign takes to open. The tests kill the app, but the system keeps running, and opening a campaign checks its whole database.
+
 ## Archive contract
 
 A `.sable` file is a ZIP snapshot. The app never uses one as a live database.

@@ -2,7 +2,7 @@ import type { ChangeSet, Check, Operation, PartRevision } from './changes';
 import { copyJson } from './json';
 import type { Audience, HeaderValue, RecordStatus, TargetRef } from './records';
 
-type Fields = Record<string, unknown>;
+export type Fields = Record<string, unknown>;
 
 /**
  * Checks a change set and copies only its known fields. Types aren't enough: a stray field
@@ -100,7 +100,7 @@ function operation(input: unknown, campaignId: string): Operation {
   return { target: ref, parents, action };
 }
 
-function covers(input: unknown): PartRevision[] {
+export function covers(input: unknown): PartRevision[] {
   const revisions = list(input, 'covers').map((item) => {
     const entry = object(item, 'covers entry', ['key', 'revision']);
     return {
@@ -165,11 +165,11 @@ function partValue(input: unknown) {
   return { audience: audience(value['audience']), data: copyJson(value['data']) };
 }
 
-function status(input: unknown): RecordStatus {
+export function status(input: unknown): RecordStatus {
   return input === 'draft' || input === 'published' ? input : fail('unknown status');
 }
 
-function audience(input: unknown): Audience {
+export function audience(input: unknown): Audience {
   const value = object(input, 'audience', ['kind', 'userIds']);
   const kind = value['kind'];
   if (kind === 'users') {
@@ -182,7 +182,7 @@ function audience(input: unknown): Audience {
     : fail('unknown audience');
 }
 
-function object(input: unknown, name: string, known: string[]): Fields {
+export function object(input: unknown, name: string, known: string[]): Fields {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) {
     return fail(`${name} must be an object`);
   }
@@ -191,17 +191,17 @@ function object(input: unknown, name: string, known: string[]): Fields {
   return input as Fields;
 }
 
-function list(input: unknown, name: string): unknown[] {
+export function list(input: unknown, name: string): unknown[] {
   return Array.isArray(input) ? input : fail(`${name} must be a list`);
 }
 
-function ids(input: unknown, name: string): string[] {
+export function ids(input: unknown, name: string): string[] {
   const values = list(input, name).map((item) => text(item, name));
   unique(values, name);
   return values;
 }
 
-function text(input: unknown, name: string): string {
+export function text(input: unknown, name: string): string {
   return typeof input === 'string' && input !== '' ? input : fail(`${name} is missing`);
 }
 
@@ -211,10 +211,10 @@ function wholeNumber(input: unknown, name: string): number {
     : fail(`${name} must be a positive whole number`);
 }
 
-function unique(values: string[], name: string): void {
+export function unique(values: string[], name: string): void {
   if (new Set(values).size !== values.length) fail(`${name} must not repeat`);
 }
 
-function fail(reason: string): never {
+export function fail(reason: string): never {
   throw new Error(reason);
 }

@@ -1,4 +1,4 @@
-import { storageTests } from '@sable/core/testing';
+import { gatewayTests, storageTests } from '@sable/core/testing';
 import {
   fillStorage,
   openTestDatabase,
@@ -9,7 +9,7 @@ import {
 
 const page = {
   async runShared(name: string): Promise<void> {
-    const test = storageTests.find((item) => item.name === name);
+    const test = [...storageTests, ...gatewayTests].find((item) => item.name === name);
     if (!test) throw new Error(`no shared test is called ${name}`);
     await test.run(openTestDatabase);
   },
