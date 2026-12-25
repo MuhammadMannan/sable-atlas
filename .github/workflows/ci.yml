@@ -98,6 +98,11 @@ jobs:
           app=apps/desktop/src-tauri/target/release/sable-atlas
           if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a "$app"; else "$app"; fi
           node scripts/check-spike-report.mjs "$SABLE_SPIKE_REPORT"
+      - run: npm run build:storage-test -w @sable/desktop
+      # The storage suite, kill and restart tests, and permanent deletion (ADR 0003 and 0011).
+      - name: Run the storage tests in the real app
+        timeout-minutes: 10
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} node scripts/test-desktop-storage.mjs
       - uses: actions/upload-artifact@v7
         if: always()
         with:

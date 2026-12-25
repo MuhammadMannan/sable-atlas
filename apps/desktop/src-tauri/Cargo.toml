@@ -11,11 +11,15 @@ publish = false
 [features]
 # Adds a command that writes the rendering report to disk. Never enable for releases.
 spike = []
+# Adds commands that interrupt, block and inspect storage. Never enable for releases.
+storage-test = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# "bundled" builds SQLite into the app, so every system runs the same version.
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"

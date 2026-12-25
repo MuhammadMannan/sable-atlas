@@ -1,6 +1,6 @@
 # 0011: Change history, conflicts and permanent deletion
 
-Status: accepted, 2026-12-24. The change history, conflicts, retries and erasure are built in `packages/core/src/storage` and used by the in-memory and IndexedDB stores, which has the exact types; the ones below are simplified. **Not built yet:** SQLite, authorization, deletion statuses and cleanup, and erasing assets, links and search entries. This replaces the `rev` counter in [ADR 0003](0003-local-storage.md).
+Status: accepted, 2026-12-24. The change history, conflicts, retries and erasure are built in `packages/core/src/storage` and used by the in-memory, IndexedDB and SQLite stores, which has the exact types; the ones below are simplified. The desktop cleanup is built too. **Not built yet:** authorization, showing deletion statuses, and erasing assets, links and search entries. This replaces the `rev` counter in [ADR 0003](0003-local-storage.md).
 
 ## Context
 
@@ -244,7 +244,15 @@ These fill gaps found while building the in-memory store. Every database must fo
 - **Checks saved by other changes** lose their audience and status if they name an erased version, even if they arrive after the erasure.
 - **Section keys stay after permanent deletion**, so a key must never contain text a person typed.
 
-**Still open:** `receive` can't yet accept a change whose content was already erased on the sending device. A new device would need those content-free changes to complete the history. This must be settled when synchronization is designed.
+## Details settled in PR 4
+
+- **`saved` isn't "deleted".** When a permanent deletion is saved on desktop, the content is erased from the campaign and one cleanup is tried. `finishErasing` tries again and gives the result. Only `finished` may be shown as "deleted". `database-in-use` and `file-not-deleted` mean incomplete.
+- **Opening a campaign continues an unfinished cleanup.** If it still can't finish, the campaign opens and the task stays.
+- **Cleanup also removes unfinished migration and backup copies.** Finished backups stay, including the ones made before a migration, and may still contain the content.
+
+## Open question
+
+`receive` can't yet accept a change whose content was already erased on the sending device. A new device would need those content-free changes to complete the history. This must be settled when synchronization is designed.
 
 ## Required tests
 

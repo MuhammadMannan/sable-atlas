@@ -16,6 +16,7 @@ CI rejects pull requests with unsigned commits. There is no contributor license 
 
 - Run `npm run check` and `npm run test:e2e`.
 - For Rust changes, run `cargo fmt`, `cargo clippy` and `cargo test` in `apps/desktop/src-tauri`.
+- For desktop storage changes, run `npm run build:storage-test -w @sable/desktop` and then `node scripts/test-desktop-storage.mjs`.
 - Keep changes small. Record decisions that are costly to reverse as an [ADR](docs/adr/).
 - Don't add game text, art or data unless its license allows redistribution. See [licensing](docs/licensing.md).
 - Never put a secret in client code. Vite embeds every variable that starts with `VITE_` in the public bundle.

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "io.github.muhammadmannan.sable-atlas.storage-test",
+  "build": {
+    "beforeBuildCommand": {
+      "script": "npx vite build tests/desktop",
+      "cwd": "../../.."
+    },
+    "frontendDist": "../../../tests/desktop/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Sable Atlas storage tests",
+        "width": 480,
+        "height": 320,
+        "focus": false,
+        "backgroundThrottling": "disabled"
+      }
+    ]
+  }
+}

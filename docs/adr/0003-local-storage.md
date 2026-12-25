@@ -1,6 +1,6 @@
 # 0003: Local storage and portable archives
 
-Status: accepted, 2026-12-24. The record types, storage contract and in-memory store are in `packages/core/src/storage`, which has the exact types; the ones below are simplified. The IndexedDB store is in `apps/client/src/platform/indexeddb`. **SQLite, asset storage and archives are documented only.** [ADR 0011](0011-change-history.md) replaces the `rev` counter with change IDs and defines conflicts, retries and deletion.
+Status: accepted, 2026-12-24. The record types, storage contract and in-memory store are in `packages/core/src/storage`, which has the exact types; the ones below are simplified. The IndexedDB store is in `apps/client/src/platform/indexeddb`. The SQLite store is in `apps/client/src/platform/sqlite`, with its Rust side in `apps/desktop/src-tauri/src/storage`. **Asset storage and archives are documented only.** [ADR 0011](0011-change-history.md) replaces the `rev` counter with change IDs and defines conflicts, retries and deletion.
 
 ## Context
 
@@ -95,7 +95,18 @@ interface AssetPort {
 - **Browser migrations** run in the one transaction IndexedDB gives an upgrade, instead of on a copy. Every record is then compared with its history. If a step or that check fails, the database stays exactly as it was. A migration may wait only for that transaction's own requests.
 - **Other tabs** are told about saved changes, including erasures. A tab closes its database when another tab needs to migrate it, and its later writes fail without saving.
 
-**Before a second browser layout is released,** a backup must be made before migrating, as the rule above requires. Backups arrive in PR 11. Until then only layout 1 exists, so there is nothing to migrate.
+**Release gate: a second IndexedDB layout must not be released until backup-before-migration is implemented and tested in the browser.** Browser migrations have no backup step yet. Only layout 1 exists, so there is nothing to migrate today. The [release checklist](../release-checklist.md) repeats this gate.
+
+## Details settled in PR 4
+
+- **Deciding without an open transaction.** The rules run in the webview and Rust owns the database, so no transaction stays open between them. Rust gives the position of the newest change along with the data. It saves only if that position is still the newest, checked inside the write transaction. Otherwise the store loads and decides again.
+- **Narrow commands.** The webview can open, read, save and finish a deletion, but can't send SQL or a path. A campaign's folder name must be a lowercase UUID.
+- **Rust doesn't interpret content.** It stores records and changes as JSON, with their IDs and record type in columns for lookups.
+- **SQLite is built into the app,** so every system runs the same version.
+- **Desktop migrations** follow the rule above. Rust backs up to `backups/before-layout-<version>.db` and checks that file, migrates a copy, and lets the webview compare every record with its history. Only then does the copy replace the original, in one step. **If the backup fails, the migration doesn't start.** These backups aren't deleted automatically yet.
+- **Durability on macOS** also needs `fullfsync`, because macOS otherwise confirms a save before it is on the disk.
+- **A second copy of the app** can't open the same campaign. A lock file prevents it, and the system frees the lock after a crash.
+- **Damaged and newer databases** are reported and not changed. Reading a newer one can leave an empty log file beside it.
 
 ## Archive contract
 

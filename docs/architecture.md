@@ -19,15 +19,16 @@ Sable Atlas is a modular monolith: one React app and one TypeScript domain core,
 
 ## What exists now
 
-| Part                                                           | State                                                                         |
-| -------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| App shell, routing, per-view error handling                    | Built                                                                         |
-| Design tokens                                                  | Built                                                                         |
-| Platform detection, validated at the native boundary           | Built                                                                         |
-| PixiJS rendering spike                                         | Throwaway                                                                     |
-| Records, change history and an in-memory store                 | Built in `packages/core/src/storage`. Nothing in the app uses them yet        |
-| IndexedDB store and its migrations                             | Built in `apps/client/src/platform/indexeddb`. Nothing in the app uses it yet |
-| SQLite, permissions, archives, maps, sessions, rulesets and AI | Documented only, in the [ADRs](adr/README.md)                                 |
+| Part                                                   | State                                                                                                               |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| App shell, routing, per-view error handling            | Built                                                                                                               |
+| Design tokens                                          | Built                                                                                                               |
+| Platform detection, validated at the native boundary   | Built                                                                                                               |
+| PixiJS rendering spike                                 | Throwaway                                                                                                           |
+| Records, change history and an in-memory store         | Built in `packages/core/src/storage`. Nothing in the app uses them yet                                              |
+| IndexedDB store and its migrations                     | Built in `apps/client/src/platform/indexeddb`. Nothing in the app uses it yet                                       |
+| SQLite store, its migrations and desktop cleanup       | Built in `apps/client/src/platform/sqlite` and `apps/desktop/src-tauri/src/storage`. Nothing in the app uses it yet |
+| Permissions, archives, maps, sessions, rulesets and AI | Documented only, in the [ADRs](adr/README.md)                                                                       |
 
 Folders for later parts are added when their phase starts.
 

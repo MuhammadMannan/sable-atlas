@@ -21,7 +21,15 @@ const deep = {
 };
 
 export default tseslint.config(
-  { ignores: ['**/dist/**', '**/target/**', '**/gen/**', 'playwright-report/**'] },
+  {
+    ignores: [
+      '**/dist/**',
+      '**/target/**',
+      '**/gen/**',
+      'playwright-report/**',
+      'test-results/**',
+    ],
+  },
   js.configs.recommended,
   {
     files: ['**/*.{ts,tsx}'],

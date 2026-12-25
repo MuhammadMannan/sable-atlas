@@ -1,0 +1,49 @@
+//! Small file operations that must reach the disk or report that they didn't.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Result};
+use std::path::{Path, PathBuf};
+
+/// The database file and the files SQLite may keep beside it.
+pub fn with_companions(database: &Path) -> [PathBuf; 4] {
+    ["", "-wal", "-shm", "-journal"].map(|suffix| companion(database, suffix))
+}
+
+pub fn companion(database: &Path, suffix: &str) -> PathBuf {
+    let mut name = database.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+/// Deletes a file. It's fine if there is none.
+pub fn remove(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+pub fn is_missing_or_empty(path: &Path) -> Result<bool> {
+    match fs::metadata(path) {
+        Ok(info) => Ok(info.len() == 0),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn sync(path: &Path) -> Result<()> {
+    // Windows needs write access for this.
+    OpenOptions::new().write(true).open(path)?.sync_all()
+}
+
+/// Replaces `to` with `from` in one step, so a crash leaves one or the other.
+pub fn replace(from: &Path, to: &Path) -> Result<()> {
+    fs::rename(from, to)?;
+    // Makes the new name last through a power cut. Windows has no such call for folders.
+    if cfg!(unix)
+        && let Some(folder) = to.parent()
+    {
+        File::open(folder)?.sync_all()?;
+    }
+    Ok(())
+}
