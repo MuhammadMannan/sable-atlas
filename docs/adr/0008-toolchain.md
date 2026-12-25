@@ -15,5 +15,6 @@ Status: accepted, 2026-12-24
 
 - Playwright's Firefox can't start on macOS 27 without its own data folder. `playwright.config.ts` has a temporary workaround.
 - Playwright's Firefox needs a display on Linux, or WebGL fails and so do the rendering tests. On a machine without one, use `xvfb-run -a npm run test:e2e`.
-- Playwright doesn't drive the desktop webview. The drawing checks and Rust tests cover the desktop build in CI.
+- Playwright doesn't drive the desktop webview. The drawing checks, storage tests and Rust tests cover the desktop build in CI.
+- **Desktop storage tests** run in the real app, built with the `storage-test` feature. `scripts/test-desktop-storage.mjs` starts it, kills it partway through saves, deletions and migrations, and starts it again.
 - **Temporary limitation in Phase 1:** clicking through the desktop interface is a manual checklist. Storage, migration, recovery and restart tests are automated in the real desktop app on macOS, Windows and Linux. Automation tools are reassessed at the start of Phase 2, and automated desktop interface tests are required on every supported system before the Phase 7 release.

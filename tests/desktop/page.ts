@@ -1,0 +1,334 @@
+import type { ChangeSet, StoredChange } from '@sable/core';
+import { storageTests, type TestDatabase } from '@sable/core/testing';
+import { invoke } from '@tauri-apps/api/core';
+import { openSqliteStore } from '../../apps/client/src/platform/sqlite/store';
+import { body, CAMPAIGN, edit, equal, rejects } from '../storage/helpers';
+
+/*
+ * Runs inside the real desktop app, built with the `storage-test` feature. The runner is
+ * scripts/test-desktop-storage.mjs. It picks a mode, and kills the app in some of them.
+ */
+
+const SECRET = 'the mayor is a vampire';
+const ADD_NOTES = 'CREATE TABLE notes (id TEXT) STRICT;';
+
+// --- Opening ------------------------------------------------------------------------------
+
+let folders = 0;
+
+/** A folder name nothing has used in this run. The app accepts only UUIDs. */
+function newFolder(): string {
+  folders += 1;
+  return folderNumber(folders);
+}
+
+const folderNumber = (n: number) =>
+  `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+/** The one that tests with a restart use. */
+const RESTARTED = folderNumber(0);
+
+function tryOpen(folder: string, extraLayouts: string[] = [], campaignId = CAMPAIGN) {
+  return openSqliteStore(campaignId, {
+    folder,
+    open: (campaign) => invoke('test_open', { campaign, extraLayouts }),
+  });
+}
+
+async function open(folder: string, extraLayouts: string[] = [], campaignId = CAMPAIGN) {
+  const opened = await tryOpen(folder, extraLayouts, campaignId);
+  if (opened.status !== 'open') throw new Error(`could not open: ${opened.status}`);
+  return opened.store;
+}
+
+/** Every file of a campaign as text, read without the adapter. */
+const files = (campaign: string) =>
+  invoke<Record<string, string>>('test_raw', { campaign });
+
+async function openTestDatabase(campaignId: string): Promise<TestDatabase> {
+  const folder = newFolder();
+  const store = await open(folder, [], campaignId);
+  return {
+    store,
+    interruptBefore: (step) => {
+      // The app handles this before the write, which waits for a load first.
+      void invoke('test_interrupt', { beforeWrite: step });
+    },
+    raw: async () => JSON.stringify(await files(folder)),
+  };
+}
+
+/** Creates a campaign with a saved edit. */
+async function prepare(folder = newFolder(), text = 'second') {
+  const store = await open(folder);
+  const created = edit('first');
+  // The text isn't in the change ID, because permanent deletion keeps IDs.
+  const changed = edit('second', [created.changeId]);
+  for (const op of changed.ops) {
+    if ('value' in op && 'data' in op.value) op.value.data = text;
+  }
+  await store.commit(created);
+  equal(await store.commit(changed), { status: 'saved' }, 'the edit');
+  return { folder, store, created, changed };
+}
+
+function erasureOf(changeId: string): ChangeSet {
+  return {
+    ...edit('unused', [changeId]),
+    changeId: 'erasure',
+    commandId: 'erase it',
+    ops: [
+      {
+        target: { kind: 'part', recordId: 'town', key: 'body' },
+        parents: [changeId],
+        action: 'erase',
+      },
+    ],
+  };
+}
+
+async function expectGone(folder: string) {
+  for (const [name, text] of Object.entries(await files(folder))) {
+    if (text.includes(SECRET)) throw new Error(`the content is still in ${name}`);
+  }
+}
+
+// --- What only SQLite can get wrong -------------------------------------------------------
+
+const scenarios: Record<string, () => Promise<void>> = {
+  'keeps everything after closing and reopening': async () => {
+    const { folder, store, created, changed } = await prepare();
+    const history = await store.history('town');
+    await store.close();
+    await rejects(store.get(['town']), 'reading after closing');
+    const reopened = await open(folder);
+    equal(await reopened.history('town'), history, 'the history');
+    equal(await body(reopened), 'second', 'the section');
+    equal(await reopened.commit(changed), { status: 'already-saved' }, 'a retry');
+    const stale = await reopened.commit(edit('stale', [created.changeId]));
+    equal(stale.status, 'conflict', 'a stale edit');
+  },
+
+  'uses a separate folder for each campaign': async () => {
+    const { created } = await prepare();
+    const other = await open(newFolder(), [], 'other');
+    equal((await other.commit(created)).status, 'invalid', 'in another campaign');
+    equal(await other.query({ by: 'all' }), [], 'the other campaign');
+  },
+
+  'only a UUID can name a campaign folder': async () => {
+    for (const name of ['', '..', '../escape', '/tmp', 'campaign']) {
+      await rejects(openSqliteStore(CAMPAIGN, { folder: name }), `opening "${name}"`);
+    }
+  },
+
+  'of two simultaneous edits, one is saved and the other is a conflict': async () => {
+    const { folder, store, changed } = await prepare();
+    const second = await open(folder);
+    const results = await Promise.all([
+      store.commit(edit('by a', [changed.changeId])),
+      second.commit(edit('by b', [changed.changeId])),
+    ]);
+    equal(results.map(({ status }) => status).sort(), ['conflict', 'saved'], 'results');
+  },
+
+  'simultaneous edits to different records are all saved': async () => {
+    const { store } = await prepare();
+    const edits = Array.from({ length: 10 }, (_, index) => {
+      const next = edit('elsewhere');
+      for (const op of next.ops) op.target.recordId = `record-${String(index)}`;
+      return next;
+    });
+    const results = await Promise.all(edits.map((next) => store.commit(next)));
+    equal(new Set(results.map(({ status }) => status)).size, 1, 'kinds of result');
+    equal((await store.query({ by: 'all' })).length, 11, 'records');
+  },
+
+  'reports real full storage as a result and saves nothing': async () => {
+    const { folder, store, changed } = await prepare();
+    const before = await store.history('town');
+    await invoke('test_limit_pages', { campaign: folder, extra: 2 });
+    const next = edit('x'.repeat(100_000), [changed.changeId]);
+    equal(await store.commit(next), { status: 'storage-full' }, 'a large edit');
+    equal(await store.history('town'), before, 'the history');
+    equal(await body(store), 'second', 'the section');
+    await invoke('test_limit_pages', { campaign: folder, extra: 1000 });
+    equal(await store.commit(next), { status: 'saved' }, 'once there is room');
+  },
+
+  'migrates an older layout, keeps its content and a backup': async () => {
+    const { folder, store, changed } = await prepare();
+    const history = await store.history('town');
+    await store.close();
+    const migrated = await open(folder, [ADD_NOTES]);
+    equal(await migrated.history('town'), history, 'the history');
+    const next = await migrated.commit(edit('third', [changed.changeId]));
+    equal(next, { status: 'saved' }, 'the next edit');
+    const names = Object.keys(await files(folder));
+    equal(names.includes('backups/before-layout-2.db'), true, 'the backup exists');
+    equal(names.includes('migration.db'), false, 'the copy is left');
+  },
+
+  'a failed migration changes nothing': async () => {
+    const { folder, store } = await prepare();
+    await store.close();
+    const before = (await files(folder))['campaign.db'];
+    const faults = {
+      mistake: 'NOT SQL;',
+      deleteHistory: 'DELETE FROM change_records; DELETE FROM changes;',
+      loseRecord: 'DELETE FROM records;',
+      changeRecord: `UPDATE records SET json = replace(json, 'second', 'other');`,
+      breakJson: `UPDATE records SET json = '{';`,
+    };
+    for (const [name, fault] of Object.entries(faults)) {
+      const { status } = await tryOpen(folder, [ADD_NOTES, fault]);
+      equal(status, 'migration-failed', name);
+      const after = await files(folder);
+      equal(after['campaign.db'] === before, true, `unchanged after ${name}`);
+      equal('migration.db' in after, false, `a copy is left after ${name}`);
+    }
+    equal(await body(await open(folder)), 'second', 'the section');
+  },
+
+  'refuses a database from a newer version without changing it': async () => {
+    const { folder, store } = await prepare();
+    await store.close();
+    await (await open(folder, [ADD_NOTES])).close();
+    const before = await files(folder);
+    equal((await tryOpen(folder)).status, 'newer-version', 'the result');
+    // Reading a database creates a log file beside it, which must stay empty.
+    equal(await files(folder), { ...before, 'campaign.db-wal': '' }, 'the files');
+  },
+
+  'permanent deletion leaves no copy in any file': async () => {
+    const { folder, store, changed } = await prepare(newFolder(), SECRET);
+    const found = Object.values(await files(folder)).some((text) =>
+      text.includes(SECRET),
+    );
+    equal(found, true, 'the content can be found before');
+    await invoke('test_leave_copies', { campaign: folder, text: SECRET });
+    const erasure = erasureOf(changed.changeId);
+    equal(await store.commit(erasure), { status: 'saved' }, 'the erasure');
+    equal(await store.finishErasing(), 'finished', 'the cleanup');
+    await expectGone(folder);
+    equal(await store.commit(erasure), { status: 'already-saved' }, 'a retry');
+    equal(await store.commit(changed), { status: 'command-id-used' }, 'the old edit');
+  },
+
+  'deletion is incomplete while another program reads the database': async () => {
+    const { folder, store, changed } = await prepare(newFolder(), SECRET);
+    await invoke('test_read_elsewhere', { campaign: folder, active: true });
+    const erased = await store.commit(erasureOf(changed.changeId));
+    equal(erased, { status: 'saved' }, 'the erasure');
+    equal(await body(store), undefined, 'the section');
+    equal(await store.finishErasing(), 'database-in-use', 'while it reads');
+    await invoke('test_read_elsewhere', { campaign: folder, active: false });
+    equal(await store.finishErasing(), 'finished', 'afterwards');
+    await expectGone(folder);
+  },
+
+  'deletion is incomplete while a file cannot be deleted': async () => {
+    const { folder, store, changed } = await prepare(newFolder(), SECRET);
+    await invoke('test_block_file', { campaign: folder, blocked: true });
+    await store.commit(erasureOf(changed.changeId));
+    equal(await store.finishErasing(), 'file-not-deleted', 'while it is blocked');
+    await store.close();
+    const reopened = await open(folder);
+    equal(await reopened.finishErasing(), 'file-not-deleted', 'after reopening');
+    await invoke('test_block_file', { campaign: folder, blocked: false });
+    equal(await reopened.finishErasing(), 'finished', 'afterwards');
+    await expectGone(folder);
+  },
+};
+
+// --- Modes --------------------------------------------------------------------------------
+
+const log = (line: string) => invoke('test_log', { line });
+
+const modes: Record<string, () => Promise<unknown>> = {
+  async suite() {
+    const results: { name: string; error?: string }[] = [];
+    const run = async (name: string, action: () => Promise<void>) => {
+      try {
+        await action();
+        results.push({ name });
+      } catch (error) {
+        results.push({ name, error: String(error) });
+      }
+    };
+    for (const test of storageTests) {
+      await run(`shared: ${test.name}`, () => test.run(openTestDatabase));
+    }
+    for (const [name, action] of Object.entries(scenarios)) {
+      await run(`SQLite: ${name}`, action);
+    }
+    return { results };
+  },
+
+  /** Saves until the runner kills the app, and logs each edit once it is saved. */
+  async write() {
+    const store = await open(RESTARTED);
+    let parents: string[] = [];
+    for (let index = 0; ; index += 1) {
+      const next = edit(`edit ${String(index)}`, parents);
+      equal(await store.commit(next), { status: 'saved' }, 'an edit');
+      parents = [next.changeId];
+      await log(next.changeId);
+    }
+  },
+
+  async 'after-write'() {
+    // Migrating also compares every record with its history.
+    const store = await open(RESTARTED, [ADD_NOTES]);
+    const history: StoredChange[] = await store.history('town');
+    return { ids: history.map(({ changeId }) => changeId), body: await body(store) };
+  },
+
+  /** The runner makes the app stop partway through the erasure. */
+  async erase() {
+    const { store, changed } = await prepare(RESTARTED, SECRET);
+    await invoke('test_leave_copies', { campaign: RESTARTED, text: SECRET });
+    await store.commit(erasureOf(changed.changeId));
+    return {};
+  },
+
+  async 'after-erase'() {
+    const store = await open(RESTARTED);
+    // Opening must continue the cleanup by itself.
+    const left = JSON.stringify(await files(RESTARTED)).includes(SECRET);
+    const text = await body(store);
+    const history = await store.history('town');
+    const cleanup = await store.finishErasing();
+    return { body: text ?? null, changes: history.length, left, cleanup };
+  },
+
+  async migrate() {
+    const { store } = await prepare(RESTARTED);
+    await store.close();
+    await open(RESTARTED, [ADD_NOTES]);
+    return {};
+  },
+
+  async 'after-migrate'() {
+    const store = await open(RESTARTED, [ADD_NOTES]);
+    const text = await body(store);
+    const parent = (await store.history('town')).at(-1)?.changeId ?? '';
+    const next = await store.commit(edit('after the restart', [parent]));
+    return { body: text, next: next.status };
+  },
+};
+
+async function main() {
+  const mode = await invoke<string>('test_mode');
+  let report: unknown;
+  try {
+    const run = modes[mode];
+    if (!run) throw new Error(`there is no mode called ${mode}`);
+    report = await run();
+  } catch (error) {
+    report = { error: String(error) };
+  }
+  await invoke('test_report', { report: JSON.stringify(report) });
+}
+
+void main();

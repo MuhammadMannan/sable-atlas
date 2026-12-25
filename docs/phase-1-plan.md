@@ -1,6 +1,6 @@
 # Phase 1 plan
 
-This plan details Phase 1 of the [roadmap](roadmap.md), which stays authoritative for scope and order. **PRs 2 and 3 add the core records, change history, in-memory store and IndexedDB store. Nothing else here is built yet.** The decisions behind it are in the [ADRs](adr/README.md), mainly 0003, 0004, 0011 and 0012.
+This plan details Phase 1 of the [roadmap](roadmap.md), which stays authoritative for scope and order. **PRs 2 to 4 add the core records, change history, and the in-memory, IndexedDB and SQLite stores. Nothing else here is built yet.** The decisions behind it are in the [ADRs](adr/README.md), mainly 0003, 0004, 0011 and 0012.
 
 ## First usable slice
 

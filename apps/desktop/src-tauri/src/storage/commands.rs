@@ -1,0 +1,166 @@
+//! What the webview may ask for.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use tauri::State;
+
+use super::campaign::{Campaign, Cleanup, Loaded, Needed, OpenStatus, SaveStatus, Writes};
+use super::layout::LAYOUTS;
+
+type Result<T> = std::result::Result<T, String>;
+type OpenCampaigns = HashMap<String, Campaign>;
+
+pub struct Storage {
+    pub(super) root: PathBuf,
+    open: Mutex<OpenCampaigns>,
+}
+
+impl Storage {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            open: Mutex::default(),
+        }
+    }
+
+    pub(super) fn campaigns(&self) -> MutexGuard<'_, OpenCampaigns> {
+        // SQLite rolls back whatever a panic interrupted, so the map stays usable.
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn with<T>(
+        &self,
+        id: &str,
+        action: impl FnOnce(
+            &mut Campaign,
+        ) -> std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>,
+    ) -> Result<T> {
+        let mut campaigns = self.campaigns();
+        let campaign = campaigns.get_mut(id).ok_or("The campaign isn't open.")?;
+        action(campaign).map_err(|error| error.to_string())
+    }
+
+    pub(super) fn open(&self, id: &str, layouts: Vec<String>) -> Result<OpenStatus> {
+        if !is_campaign_id(id) {
+            return Err("The campaign ID isn't valid.".into());
+        }
+        let mut campaigns = self.campaigns();
+        // The page may have been reloaded without closing its campaign.
+        if let Some(campaign) = campaigns.get(id) {
+            return Ok(match campaign.is_migrating() {
+                true => OpenStatus::Migrated,
+                false => OpenStatus::Open,
+            });
+        }
+        let (status, campaign) =
+            Campaign::open(&self.root.join(id), layouts).map_err(|error| error.to_string())?;
+        campaigns.extend(campaign.map(|campaign| (id.to_owned(), campaign)));
+        Ok(status)
+    }
+}
+
+/// The ID becomes a folder name, so only a lowercase UUID will do.
+fn is_campaign_id(id: &str) -> bool {
+    id.len() == 36
+        && id.char_indices().all(|(index, char)| match index {
+            8 | 13 | 18 | 23 => char == '-',
+            _ => matches!(char, '0'..='9' | 'a'..='f'),
+        })
+}
+
+#[tauri::command(async)]
+pub fn open_campaign(storage: State<Storage>, campaign: &str) -> Result<OpenStatus> {
+    storage.open(campaign, LAYOUTS.iter().map(ToString::to_string).collect())
+}
+
+#[tauri::command(async)]
+pub fn finish_migration(
+    storage: State<Storage>,
+    campaign: &str,
+    accept: bool,
+) -> Result<OpenStatus> {
+    let mut campaigns = storage.campaigns();
+    let migrated = campaigns
+        .remove(campaign)
+        .ok_or("The campaign isn't open.")?;
+    let (status, opened) = migrated
+        .finish_migration(accept)
+        .map_err(|error| error.to_string())?;
+    campaigns.extend(opened.map(|opened| (campaign.to_owned(), opened)));
+    Ok(status)
+}
+
+#[tauri::command(async)]
+pub fn close_campaign(storage: State<Storage>, campaign: &str) {
+    storage.campaigns().remove(campaign);
+}
+
+#[tauri::command(async)]
+pub fn get_records(
+    storage: State<Storage>,
+    campaign: &str,
+    ids: Vec<String>,
+) -> Result<Vec<String>> {
+    storage.with(campaign, |open| open.records(&ids))
+}
+
+#[tauri::command(async)]
+pub fn query_records(
+    storage: State<Storage>,
+    campaign: &str,
+    of_type: Option<&str>,
+) -> Result<Vec<String>> {
+    storage.with(campaign, |open| open.query(of_type))
+}
+
+#[tauri::command(async)]
+pub fn record_history(
+    storage: State<Storage>,
+    campaign: &str,
+    record_id: &str,
+) -> Result<Vec<String>> {
+    storage.with(campaign, |open| open.history(record_id))
+}
+
+#[tauri::command(async)]
+pub fn changed_records(storage: State<Storage>, campaign: &str) -> Result<Vec<String>> {
+    storage.with(campaign, |open| open.changed_records())
+}
+
+#[tauri::command(async)]
+pub fn load_for_change(storage: State<Storage>, campaign: &str, needed: Needed) -> Result<Loaded> {
+    storage.with(campaign, |open| open.load(&needed))
+}
+
+#[tauri::command(async)]
+pub fn save_change(storage: State<Storage>, campaign: &str, writes: Writes) -> Result<SaveStatus> {
+    storage.with(campaign, |open| open.save(&writes))
+}
+
+#[tauri::command(async)]
+pub fn finish_erasing(storage: State<Storage>, campaign: &str) -> Result<Cleanup> {
+    storage.with(campaign, |open| open.clean_up())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_campaign_id;
+
+    #[test]
+    fn only_a_lowercase_uuid_can_name_a_folder() {
+        assert!(is_campaign_id("0b9d6f0e-3c1a-4e52-9f7b-2d8c5a1e4f60"));
+        for id in [
+            "",
+            "..",
+            "../0b9d6f0e-3c1a-4e52-9f7b-2d8c5a1e4f",
+            "0B9D6F0E-3C1A-4E52-9F7B-2D8C5A1E4F60",
+            "0b9d6f0e-3c1a-4e52-9f7b-2d8c5a1e4f6/",
+            "0b9d6f0e-3c1a-4e52-9f7b-2d8c5a1e4f600",
+            "0b9d6f0e03c1a04e5209f7b02d8c5a1e4f60",
+        ] {
+            assert!(!is_campaign_id(id), "{id}");
+        }
+    }
+}

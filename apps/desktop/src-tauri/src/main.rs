@@ -1,7 +1,13 @@
 // Prevents a console window from opening beside the app on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod storage;
+
 use serde::Serialize;
+use storage::commands as campaigns;
+#[cfg(feature = "storage-test")]
+use storage::testing;
+use tauri::Manager;
 
 #[derive(Serialize)]
 struct PlatformInfo {
@@ -51,14 +57,55 @@ fn start_spike_watchdog() {
 fn main() {
     #[cfg(feature = "spike")]
     start_spike_watchdog();
-    // Opens links in the system browser; capabilities/main.json limits which ones.
-    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
-    #[cfg(not(feature = "spike"))]
-    let builder = builder.invoke_handler(tauri::generate_handler![platform_info]);
-    #[cfg(feature = "spike")]
-    let builder =
-        builder.invoke_handler(tauri::generate_handler![platform_info, save_spike_report]);
+    let builder = tauri::Builder::default()
+        // Opens links in the system browser; capabilities/main.json limits which ones.
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            #[cfg(not(feature = "storage-test"))]
+            let folder = app.path().app_data_dir()?;
+            #[cfg(feature = "storage-test")]
+            let folder = testing::folder();
+            app.manage(campaigns::Storage::new(folder.join("campaigns")));
+            Ok(())
+        });
+    #[cfg(feature = "storage-test")]
+    let builder = builder.manage(testing::Readers::default());
     builder
+        .invoke_handler(tauri::generate_handler![
+            platform_info,
+            campaigns::open_campaign,
+            campaigns::finish_migration,
+            campaigns::close_campaign,
+            campaigns::get_records,
+            campaigns::query_records,
+            campaigns::record_history,
+            campaigns::changed_records,
+            campaigns::load_for_change,
+            campaigns::save_change,
+            campaigns::finish_erasing,
+            #[cfg(feature = "spike")]
+            save_spike_report,
+            #[cfg(feature = "storage-test")]
+            testing::test_mode,
+            #[cfg(feature = "storage-test")]
+            testing::test_log,
+            #[cfg(feature = "storage-test")]
+            testing::test_report,
+            #[cfg(feature = "storage-test")]
+            testing::test_open,
+            #[cfg(feature = "storage-test")]
+            testing::test_interrupt,
+            #[cfg(feature = "storage-test")]
+            testing::test_limit_pages,
+            #[cfg(feature = "storage-test")]
+            testing::test_read_elsewhere,
+            #[cfg(feature = "storage-test")]
+            testing::test_block_file,
+            #[cfg(feature = "storage-test")]
+            testing::test_leave_copies,
+            #[cfg(feature = "storage-test")]
+            testing::test_raw,
+        ])
         .run(tauri::generate_context!())
         .expect("failed to start Sable Atlas");
 }

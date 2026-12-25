@@ -29,13 +29,18 @@ Regenerate this table for each release. It was checked against the macOS build o
 - [ ] Stop the macOS installer from asking people to accept the AGPL. The license doesn't require acceptance to run the software
 - [ ] Include attribution for any bundled game content
 
+## Stored data
+
+- [ ] **Gate: no second IndexedDB layout is released until backup-before-migration is implemented and tested in the browser** ([ADR 0003](adr/0003-local-storage.md)). Check that `migrations` in `apps/client/src/platform/indexeddb/database.ts` still has one entry, or that the backup and its tests exist
+- [ ] No released layout was edited, in `migrations` or in `layout.rs`. Changes are added as a new layout
+
 ## Builds
 
 - [ ] Windows: drawing checks pass in CI, and speed is tested on a real PC
 - [ ] Linux: drawing checks pass, or the build is labeled experimental
 - [ ] macOS: signed and notarized with a Developer ID
 - [ ] Windows: signed
-- [ ] The build doesn't enable the `spike` feature, and the rendering spike page is removed
+- [ ] The build doesn't enable the `spike` or `storage-test` feature, and the rendering spike page is removed
 - [ ] Dependency advisories in [SECURITY.md](../SECURITY.md) are reviewed again
 - [ ] Keyboard and screen reader checks are done by hand
 - [ ] Desktop interface: the manual checklist is done on each system. Before the Phase 7 release, these tests are automated

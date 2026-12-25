@@ -8,6 +8,7 @@
     "dev": "tauri dev",
     "build": "tauri build",
     "build:spike": "tauri build --no-bundle --features spike --config src-tauri/tauri.spike.conf.json",
+    "build:storage-test": "tauri build --no-bundle --features storage-test --config src-tauri/tauri.storage-test.conf.json",
     "icon": "tauri icon src-tauri/icons/source.svg"
   },
   "devDependencies": {
