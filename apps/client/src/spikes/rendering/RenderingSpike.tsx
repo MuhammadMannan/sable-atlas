@@ -64,8 +64,8 @@ export function RenderingSpike() {
 
   return (
     <div className="grid max-w-5xl gap-5">
-      <h1 className="display text-6xl">Rendering check</h1>
-      <p className="max-w-prose text-lg">
+      <h1 className="display text-display">Rendering check</h1>
+      <p className="max-w-prose font-reading text-reading">
         Checks that the map engine draws correctly, then measures its frame rate. Keep
         this window visible. Takes about ten seconds.
       </p>
@@ -75,20 +75,20 @@ export function RenderingSpike() {
         onClick={() => {
           if (host.current) void runAll(host.current);
         }}
-        className="label justify-self-start border-2 border-signal px-5 py-3 hover:bg-raised disabled:border-outline disabled:text-muted"
+        className="label justify-self-start border-2 border-action px-5 py-3 hover:bg-raised disabled:border-outline disabled:text-quiet"
       >
         {state.running ? 'Checking…' : 'Run check'}
       </button>
       <div ref={host} className="border-2 border-rule empty:hidden" />
       {state.error && (
-        <p role="alert" className="border-l-4 border-signal pl-4">
+        <p role="alert" className="border-l-4 border-danger-text pl-4">
           The check failed: {state.error}
         </p>
       )}
       {state.drawing && <Report report={state.drawing} />}
       {state.frameRate && (
         <Panel title="Frame rate">
-          <ul className="grid gap-1 font-mono text-sm">
+          <ul className="grid gap-1 font-mono text-label">
             {state.frameRate.map(({ scene, fps, p95FrameMs }) => (
               <li key={scene}>
                 {scene}: {fps} fps, 95% of frames within {p95FrameMs} ms
@@ -104,15 +104,15 @@ export function RenderingSpike() {
 function Report({ report }: { report: DrawingReport }) {
   return (
     <Panel title="Drawing">
-      <p className="mb-4 font-mono text-sm break-words">
+      <p className="mb-4 font-mono text-label break-words">
         WebGL {report.webglVersion}, {report.gpu}
       </p>
       <ul className="grid gap-2">
         {report.checks.map(({ name, passed, detail }) => (
           <li key={name} className="flex flex-wrap items-center gap-3">
-            <Badge tone={passed ? 'teal' : 'signal'}>{passed ? 'Pass' : 'Fail'}</Badge>
+            <Badge tone={passed ? 'shared' : 'danger'}>{passed ? 'Pass' : 'Fail'}</Badge>
             {name}
-            <span className="font-mono text-sm text-muted">{detail}</span>
+            <span className="font-mono text-label text-quiet">{detail}</span>
           </li>
         ))}
       </ul>

@@ -6,40 +6,114 @@
 
 @source '.';
 
-@theme {
+/*
+ * The design system (docs/adr/0013). theme.test.ts checks the contrast of these colors.
+ * A theme can be set on any element, also inside the other one. Dark is the default.
+ */
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --sable-page: #17191d;
+  --sable-panel: #272b32;
+  --sable-raised: #2f343c;
+  --sable-text: #e9e1d1;
+  --sable-quiet: #aba79d;
+  /* Decoration only. A control needs the stronger outline. */
+  --sable-rule: #3a4049;
+  --sable-outline: #7c828c;
+  --sable-action: #d9894b;
+  --sable-on-action: #17191d;
+  /* For lines and shapes. Words use the text shade. */
+  --sable-shared: #629d98;
+  --sable-shared-text: #7db8b2;
+  --sable-danger: #a64e50;
+  --sable-on-danger: #fbf8f2;
+  --sable-danger-text: #dc8a8c;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --sable-page: #f4efe5;
+  --sable-panel: #fbf8f2;
+  --sable-raised: #e9e1d1;
+  --sable-text: #17191d;
+  --sable-quiet: #5a5c60;
+  --sable-rule: #cfc6b5;
+  --sable-outline: #7d776b;
+  --sable-action: #8f4a17;
+  --sable-on-action: #fbf8f2;
+  --sable-shared: #629d98;
+  --sable-shared-text: #2f6762;
+  --sable-danger: #a64e50;
+  --sable-on-danger: #fbf8f2;
+  --sable-danger-text: #8e3a3d;
+}
+
+@theme inline {
   /* Only Sable colors exist: Tailwind's default palette is removed. */
   --color-*: initial;
-  --color-base: #0e1116;
-  --color-surface: #171b22;
-  --color-raised: #212733;
-  --color-rule: #343c4a;
-  --color-outline: #6b7688;
-  --color-text: #ece7dc;
-  --color-muted: #a5abb5;
-  --color-signal: #ff5a36;
-  --color-amber: #f2b705;
-  --color-teal: #3fb8af;
+  --color-page: var(--sable-page);
+  --color-panel: var(--sable-panel);
+  --color-raised: var(--sable-raised);
+  --color-text: var(--sable-text);
+  --color-quiet: var(--sable-quiet);
+  --color-rule: var(--sable-rule);
+  --color-outline: var(--sable-outline);
+  --color-action: var(--sable-action);
+  --color-on-action: var(--sable-on-action);
+  --color-shared: var(--sable-shared);
+  --color-shared-text: var(--sable-shared-text);
+  --color-danger: var(--sable-danger);
+  --color-on-danger: var(--sable-on-danger);
+  --color-danger-text: var(--sable-danger-text);
+}
 
+@theme {
   --font-*: initial;
-  --font-display: 'Archivo Variable', sans-serif;
-  --font-body: 'Source Serif 4 Variable', serif;
+  --font-ui: 'Archivo Variable', sans-serif;
+  --font-reading: 'Source Serif 4 Variable', serif;
   --font-mono: 'IBM Plex Mono', monospace;
+
+  --text-*: initial;
+  --text-label: 0.8125rem;
+  --text-label--line-height: 1.4;
+  --text-body: 0.9375rem;
+  --text-body--line-height: 1.5;
+  --text-reading: 1.0625rem;
+  --text-reading--line-height: 1.65;
+  --text-heading: 1.375rem;
+  --text-heading--line-height: 1.25;
+  --text-title: 2rem;
+  --text-title--line-height: 1;
+  --text-display: 3.5rem;
+  --text-display--line-height: 0.92;
 
   --radius-*: initial;
   --radius-panel: 2px;
   --shadow-*: initial;
+
+  --default-transition-duration: 150ms;
 }
 
 @layer base {
+  html,
+  [data-theme] {
+    background: var(--sable-page);
+    color: var(--sable-text);
+  }
+
   html {
-    color-scheme: dark;
-    background: var(--color-base);
-    color: var(--color-text);
-    font-family: var(--font-body);
+    font-family: var(--font-ui);
+    font-size: 100%;
+  }
+
+  body {
+    font-size: var(--text-body);
+    line-height: var(--text-body--line-height);
   }
 
   :focus-visible {
-    outline: 2px solid var(--color-amber);
+    outline: 2px solid var(--sable-text);
     outline-offset: 2px;
   }
 
@@ -53,21 +127,16 @@
   }
 }
 
+/* For campaign and page titles only. */
 @utility display {
-  font-family: var(--font-display);
+  font-family: var(--font-ui);
   font-stretch: 68%;
   font-weight: 800;
-  line-height: 0.92;
   text-transform: uppercase;
 }
 
 @utility label {
-  font-family: var(--font-display);
-  font-size: 0.8125rem;
+  font-size: var(--text-label);
+  line-height: var(--text-label--line-height);
   font-weight: 600;
-}
-
-@utility halftone {
-  background-image: radial-gradient(var(--color-rule) 1.2px, transparent 1.3px);
-  background-size: 7px 7px;
 }

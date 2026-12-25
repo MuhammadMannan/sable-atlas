@@ -2,7 +2,7 @@
 
 **This is the authoritative roadmap.** If another document disagrees with it, this one is right and the other needs fixing.
 
-Phases are in order. Only Phase 0 is built.
+Phases are in order. Phase 0 is built, and Phase 1 is in progress.
 
 ## Phase 0: Foundation
 
@@ -12,8 +12,11 @@ Repository, workspace, web and desktop shells, design tokens, tests, CI, renderi
 
 The detailed plan is in [phase-1-plan.md](phase-1-plan.md).
 
-- **First: storage and security foundations.** SQLite and IndexedDB behind one interface, change sets, audiences and runtime authorization.
-- Campaign creation and dashboards
+- **Phase 1A: storage and security foundations. Built.** SQLite and IndexedDB behind one interface, change sets, audiences and runtime authorization.
+- **Phase 1B: the first recognizable interface. In progress.** Design system, app shell, campaign library, creation, archiving and dashboard. For the DM only.
+
+After Phase 1B:
+
 - Wiki with relationships and backlinks
 - Notes, journals and sessions
 - A static map view: one image per map, with tokens that open wiki records

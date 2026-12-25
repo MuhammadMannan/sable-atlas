@@ -22,13 +22,14 @@ Sable Atlas is a modular monolith: one React app and one TypeScript domain core,
 | Part                                                 | State                                                                                                               |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | App shell, routing, per-view error handling          | Built                                                                                                               |
-| Design tokens                                        | Built                                                                                                               |
+| Design tokens, dark and light themes                 | Built in `packages/ui` ([ADR 0013](adr/0013-design-system.md)). Only the preview page shows the light theme         |
 | Platform detection, validated at the native boundary | Built                                                                                                               |
 | PixiJS rendering spike                               | Throwaway                                                                                                           |
 | Records, change history and an in-memory store       | Built in `packages/core/src/storage`. Nothing in the app uses them yet                                              |
 | IndexedDB store and its migrations                   | Built in `apps/client/src/platform/indexeddb`. Nothing in the app uses it yet                                       |
 | SQLite store, its migrations and desktop cleanup     | Built in `apps/client/src/platform/sqlite` and `apps/desktop/src-tauri/src/storage`. Nothing in the app uses it yet |
 | Permission gateway, commands and viewer reader       | Built in `packages/core/src/gateway`. Nothing in the app uses it yet                                                |
+| Campaign catalog and identity                        | Documented only ([ADR 0014](adr/0014-campaign-identity-and-catalog.md))                                             |
 | Archives, maps, sessions, rulesets and AI            | Documented only, in the [ADRs](adr/README.md)                                                                       |
 
 Folders for later parts are added when their phase starts.

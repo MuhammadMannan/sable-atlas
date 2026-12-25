@@ -38,7 +38,7 @@ Every read and write goes through one trusted gateway, and authorization runs in
 
 ## Details settled in PR 5
 
-- **Who is asking.** Trusted code opens a session for one user ID, and every request in that session is that user's. A request can't name anyone. **The gateway doesn't prove who the person is.** Phase 1 has no sign-in: the app will open the session for the person using the computer. Pairing in Phase 3a must establish the ID before it opens one.
+- **Who is asking.** Trusted code opens a session for one user ID, and every request in that session is that user's. A request can't name anyone. **The gateway doesn't prove who the person is.** Phase 1 has no sign-in: the app will open the session for the person using the computer, as the member that this device is in that campaign ([ADR 0014](0014-campaign-identity-and-catalog.md)). Pairing in Phase 3a must establish the ID before it opens one.
 - **Where rights are stored.** A member is a record whose ID is the user ID. Its `access` section, always DM only, holds the role: `dm`, `player`, `spectator` or `none`. Every request reads it again. A missing, deleted, draft, conflicted or unknown role gives no access.
 - **When rights change midway.** Each command's change set checks the revisions of the member record and its role. If they changed, nothing is saved and the gateway decides again. Reads take the role and the records from the same moment.
 - **Retries** are authorized before the store is asked. The role is read once more before answering "already saved", because the store doesn't compare checks for a retry.
@@ -60,5 +60,5 @@ Also run every command as every role that may not use it, with forged identities
 
 ## Limits
 
-- Anyone with access to the DM's files can read the whole campaign.
+- Anyone with access to the DM's files, or to a full export, can read the whole campaign and act as its DM. An installation ID or member ID proves nothing ([ADR 0014](0014-campaign-identity-and-catalog.md)).
 - Revealed information can't be taken back.
