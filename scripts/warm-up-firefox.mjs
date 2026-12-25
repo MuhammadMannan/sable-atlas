@@ -19,6 +19,8 @@ async function runBrowser() {
     const gl = document.createElement('canvas').getContext('webgl2');
     return gl && String(gl.getParameter(gl.RENDERER));
   });
+  // Firefox's console message with the reason arrives just after the failure.
+  if (!renderer) await page.waitForTimeout(1000);
   console.log(JSON.stringify({ version: browser.version(), renderer, messages }));
   // Stay open until told to close, so a slow probe can finish loading its files.
   for await (const chunk of process.stdin) void chunk;
