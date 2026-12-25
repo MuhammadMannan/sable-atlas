@@ -24,7 +24,11 @@ export async function openTestDatabase(campaignId: string): Promise<TestDatabase
   };
 }
 
-async function open({ campaignId = CAMPAIGN, name = 'main', steps = migrations } = {}) {
+export async function open({
+  campaignId = CAMPAIGN,
+  name = 'main',
+  steps = migrations,
+} = {}) {
   const opened = await openIndexedDbStore(campaignId, { name, steps });
   if (opened.status !== 'open') throw new Error(`could not open: ${opened.status}`);
   return opened.store;
@@ -42,7 +46,7 @@ function IDBObjectStorePrototype(): object {
 }
 
 /** Makes the nth write to a database fail, after the earlier ones were really queued. */
-function failOnPut(name: string, step: number, error: Error): void {
+export function failOnPut(name: string, step: number, error: Error): void {
   let left = step;
   Reflect.set(
     IDBObjectStore.prototype,
@@ -60,12 +64,12 @@ function failOnPut(name: string, step: number, error: Error): void {
   );
 }
 
-function stopFailing(): void {
+export function stopFailing(): void {
   Reflect.set(IDBObjectStore.prototype, 'put', originalPut);
 }
 
 /** Everything in a database, read without the adapter. */
-async function dump(name: string): Promise<string> {
+export async function dump(name: string): Promise<string> {
   const database = await request(indexedDB.open(name));
   const content: Record<string, unknown> = { version: database.version };
   const stores = [...database.objectStoreNames];
@@ -82,7 +86,7 @@ async function dump(name: string): Promise<string> {
   return JSON.stringify(content);
 }
 
-function request<T>(pending: IDBRequest<T>): Promise<T> {
+export function request<T>(pending: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     pending.onsuccess = () => {
       resolve(pending.result);
@@ -94,7 +98,7 @@ function request<T>(pending: IDBRequest<T>): Promise<T> {
 }
 
 /** Creates the campaign with one saved edit, closes it and returns what was saved. */
-async function prepare() {
+export async function prepare() {
   const store = await open();
   const created = edit('first');
   const changed = edit('second', [created.changeId]);
@@ -104,7 +108,7 @@ async function prepare() {
   return { created, changed, before: await dump('main') };
 }
 
-const addNotes: Migration = (database) => {
+export const addNotes: Migration = (database) => {
   database.createObjectStore('notes');
 };
 
@@ -296,12 +300,19 @@ export const scenarios: Record<string, () => Promise<void>> = {
 
 // --- Steps for tests that restart the browser ---------------------------------------------
 
+/** Random, because browsers compress repeated text and then need less room. */
+function randomText(length: number): string {
+  let text = '';
+  while (text.length < length) text += Math.random().toString(36).slice(2);
+  return text;
+}
+
 /** Saves edits one after another and reports each one once it is saved. */
-export async function saveEdits(count: number, saved: (id: string) => unknown) {
+export async function saveEdits(count: number, saved: (id: string) => unknown, size = 0) {
   const store = await open();
   let parents: string[] = [];
   for (let index = 0; index < count; index += 1) {
-    const next = edit(`edit ${String(index)}`, parents);
+    const next = edit(`edit ${String(index)}${randomText(size)}`, parents);
     equal(await store.commit(next), { status: 'saved' }, 'an edit');
     parents = [next.changeId];
     saved(next.changeId);

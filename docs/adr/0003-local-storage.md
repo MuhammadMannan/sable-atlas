@@ -95,7 +95,7 @@ interface AssetPort {
 - **Browser migrations** run in the one transaction IndexedDB gives an upgrade, instead of on a copy. Every record is then compared with its history. If a step or that check fails, the database stays exactly as it was. A migration may wait only for that transaction's own requests.
 - **Other tabs** are told about saved changes, including erasures. A tab closes its database when another tab needs to migrate it, and its later writes fail without saving.
 
-**Release gate: a second IndexedDB layout must not be released until backup-before-migration is implemented and tested in the browser.** Browser migrations have no backup step yet. Only layout 1 exists, so there is nothing to migrate today. The gate covers every IndexedDB database the app owns. The separate device database planned in [ADR 0014](0014-campaign-identity-and-catalog.md) starts at its own layout 1, leaves the campaign layout alone and may not hold the only copy of campaign data. The [release checklist](../release-checklist.md) repeats this gate.
+**Release gate: a second IndexedDB layout must not be released until backup-before-migration is implemented and tested in the browser.** Phase 1B.3a adds that step and its tests, described below. The gate is met once they are merged. Until then the device database planned in [ADR 0014](0014-campaign-identity-and-catalog.md) may not be added either, not even at its first layout. Only campaign layout 1 is released, so nothing is migrated or backed up today. The [release checklist](../release-checklist.md) repeats this gate.
 
 ## Details settled in PR 4
 
@@ -109,6 +109,41 @@ interface AssetPort {
 - **Damaged and newer databases** are reported and not changed. Reading a newer one can leave an empty log file beside it.
 
 **Not verified:** sudden power loss, and how long a large campaign takes to open. The tests kill the app, but the system keeps running, and opening a campaign checks its whole database.
+
+## Browser backups before a migration
+
+Settled in Phase 1B.3a. The code is in `apps/client/src/platform/indexeddb/backup.ts` and `database.ts`.
+
+**No IndexedDB transaction can cover two databases, so the backup and the migration aren't one atomic step.** The order makes them safe instead:
+
+1. Take a browser lock, so two tabs can't back up or migrate the same database at once.
+2. Read the whole original in one read-only transaction, and compare every record with its history.
+3. In a separate database, write every row and a completion marker in one transaction.
+4. Read the backup again and compare every row with step 2.
+5. Start the original's upgrade transaction, during which nothing else can write to it. First compare its layout and every row with step 2. If anything changed, stop the upgrade, delete the backup and begin again, three times at most.
+6. Migrate in that same transaction, then check the content again.
+
+| If this happens                                     | The original            | The backup                                                                                      |
+| --------------------------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------- |
+| The backup can't be written, or storage is full     | Unchanged, not migrated | An incomplete one is deleted. A complete one from an earlier attempt stays                      |
+| The backup differs from the original                | Unchanged, not migrated | Deleted                                                                                         |
+| The original is damaged                             | Unchanged, not migrated | A new one isn't made, so an earlier good one stays                                              |
+| Another tab saves something after step 2            | Keeps that edit         | Deleted and made again                                                                          |
+| The migration fails                                 | Unchanged               | Stays                                                                                           |
+| The browser stops while the backup is being written | Unchanged               | Has no marker, so it is never restored or used. The next attempt replaces it                    |
+| The browser stops later                             | Unchanged               | Complete. The next attempt replaces it, because the original may have changed since it was made |
+
+- **Without a verified backup there is no migration.** Opening then reports `backup-failed`. Other tabs keep working, because they are asked to let go only after the backup is verified.
+- **One backup for each layout,** named `backup-before-layout-<version>-of-<database>`, as on desktop. It isn't deleted automatically after a successful migration, and it **may still contain permanently deleted content** ([ADR 0011](0011-change-history.md)).
+- **Restoring** creates a new database at the old layout and checks it, all in one transaction. It never replaces an existing database, and needs a complete backup. It copies the content exactly, including the campaign ID. Giving the restored campaign a new ID, and a screen for restoring, belong to plan PR 11.
+- **It works for any database** whose rows are plain JSON. Other content, such as files, is refused rather than compared loosely. Storing assets in IndexedDB will need an extension first.
+
+**Limits**
+
+- The browser may delete the backup together with the original, for example when site data is cleared or space runs out. It protects against a failed migration, not against losing the browser's storage.
+- The whole database is held in memory while it is backed up and compared, and needs room for a second copy. About 50 MB took 4 to 6 seconds in the three browsers on one Mac. Larger campaigns weren't measured.
+- "Verified" means that the browser returned the same rows. It can't prove that they reached the disk. The tests kill the browser, but sudden power loss isn't tested.
+- The browser lock needs HTTPS or localhost. Without it, nothing is migrated.
 
 ## Archive contract
 

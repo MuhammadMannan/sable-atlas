@@ -14,14 +14,14 @@ On web and desktop, a person can:
 
 ## Records
 
-| Record        | In Phase 1                                                                               |
-| ------------- | ---------------------------------------------------------------------------------------- |
-| Campaign      | Name, description, built-in cover, archived, and an optional ruleset label, not used yet |
-| Member        | A local name, so content can be shared with one player                                   |
-| Wiki entry    | Town, NPC, location, faction, item or general: one shape with a category                 |
-| Note, session | Text, date and links                                                                     |
-| Map           | Name and one static image                                                                |
-| Scene         | Token positions. Each new map gets one; there is no screen for managing several scenes   |
+| Record        | In Phase 1                                                                             |
+| ------------- | -------------------------------------------------------------------------------------- |
+| Campaign      | Name, description, built-in cover, and an optional ruleset label, not used yet         |
+| Member        | A local name, so content can be shared with one player                                 |
+| Wiki entry    | Town, NPC, location, faction, item or general: one shape with a category               |
+| Note, session | Text, date and links                                                                   |
+| Map           | Name and one static image                                                              |
+| Scene         | Token positions. Each new map gets one; there is no screen for managing several scenes |
 
 Relationships are parts of the record they start from, so each has its own audience. NPCs have no game statistics until Phase 4.
 
@@ -52,17 +52,18 @@ Map editor, PixiJS engine, grids, drawing, layers, fog, lighting, generated maps
 
 ### Phase 1B
 
-Plan PR 7 is split into seven pull requests. It comes before link filtering (PR 6), so **it is for the DM only. Players still can't read a real campaign until links are filtered.**
+Plan PR 7 is split into eight pull requests. It comes before link filtering (PR 6), so **it is for the DM only. Players still can't read a real campaign until links are filtered.**
 
-| Step | Scope                                                                                  | Needs      | Done when                                                                                                                                 |
-| ---- | -------------------------------------------------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| 1B.1 | Design system and identity ADRs, tokens, both themes, preview page                     | –          | Contrast is tested; the wording is approved                                                                                               |
-| 1B.2 | Controls, navigation, settings, empty library, automated accessibility checks          | 1B.1       | Works by keyboard at three widths, with no dead links                                                                                     |
-| 1B.3 | Device database, catalog, change counter, read-only inspection                         | 1B.1       | A crash at every step repairs itself; a rebuild matches the original; two tabs never share a number; looking creates and migrates nothing |
-| 1B.4 | One trusted module that opens campaigns and gives out sessions; creation in one commit | 1B.3       | A lost device database reconnects the DM; an unknown ID creates nothing; no screen can import a store                                     |
-| 1B.5 | Library, creation, built-in covers, archiving, warnings, every opening error           | 1B.2, 1B.4 | A campaign survives a restart on web and desktop; archiving can be undone                                                                 |
-| 1B.6 | Dashboard: cover, overview, editing                                                    | 1B.5       | A stale edit loses nothing                                                                                                                |
-| 1B.7 | "Go to…" palette, accessibility and narrow windows                                     | 1B.6       | The manual checklist is reported for each system                                                                                          |
+| Step  | Scope                                                                                  | Needs      | Done when                                                                                                                                 |
+| ----- | -------------------------------------------------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| 1B.1  | Design system and identity ADRs, tokens, both themes, preview page                     | –          | Contrast is tested; the wording is approved                                                                                               |
+| 1B.2  | Controls, navigation, settings, empty library, automated accessibility checks          | 1B.1       | Works by keyboard at three widths, with no dead links                                                                                     |
+| 1B.3a | Browser backup before a migration, and restoring from it                               | 1B.1       | Every failure leaves the original unchanged; an incomplete backup is never used; one layout is released                                   |
+| 1B.3b | Device database, catalog, change counter, read-only inspection                         | 1B.3a      | A crash at every step repairs itself; a rebuild matches the original; two tabs never share a number; looking creates and migrates nothing |
+| 1B.4  | One trusted module that opens campaigns and gives out sessions; creation in one commit | 1B.3b      | A lost device database reconnects the DM; an unknown ID creates nothing; no screen can import a store                                     |
+| 1B.5  | Library, creation, built-in covers, archiving, warnings, every opening error           | 1B.2, 1B.4 | A campaign survives a restart on web and desktop; archiving can be undone                                                                 |
+| 1B.6  | Dashboard: cover, overview, editing                                                    | 1B.5       | A stale edit loses nothing                                                                                                                |
+| 1B.7  | "Go to…" palette, accessibility and narrow windows                                     | 1B.6       | The manual checklist is reported for each system                                                                                          |
 
 Recent activity, sessions, party and quick access join the dashboard when their features exist. The decisions are in ADRs [0013](adr/0013-design-system.md) and [0014](adr/0014-campaign-identity-and-catalog.md).
 

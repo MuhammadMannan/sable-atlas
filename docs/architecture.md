@@ -26,7 +26,7 @@ Sable Atlas is a modular monolith: one React app and one TypeScript domain core,
 | Platform detection, validated at the native boundary | Built                                                                                                               |
 | PixiJS rendering spike                               | Throwaway                                                                                                           |
 | Records, change history and an in-memory store       | Built in `packages/core/src/storage`. Nothing in the app uses them yet                                              |
-| IndexedDB store and its migrations                   | Built in `apps/client/src/platform/indexeddb`. Nothing in the app uses it yet                                       |
+| IndexedDB store, its migrations and their backups    | Built in `apps/client/src/platform/indexeddb`. Nothing in the app uses it yet                                       |
 | SQLite store, its migrations and desktop cleanup     | Built in `apps/client/src/platform/sqlite` and `apps/desktop/src-tauri/src/storage`. Nothing in the app uses it yet |
 | Permission gateway, commands and viewer reader       | Built in `packages/core/src/gateway`. Nothing in the app uses it yet                                                |
 | Campaign catalog and identity                        | Documented only ([ADR 0014](adr/0014-campaign-identity-and-catalog.md))                                             |

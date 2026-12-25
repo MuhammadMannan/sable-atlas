@@ -1,5 +1,8 @@
 import { matchesHistory } from '@sable/core';
 import type { StoredChange, StoredRecord } from '@sable/core';
+import { holdsSnapshot, removeBackup, saveBackup, takeSnapshot } from './backup';
+import type { Snapshot } from './backup';
+import { abort, asError, BLOCKED_AFTER_MS, done, openExisting } from './requests';
 
 /** A change as stored. The ID lists are for the indexes and hold no content. */
 export type ChangeRow = {
@@ -20,6 +23,9 @@ export type Migration = (
   database: IDBDatabase,
   transaction: IDBTransaction,
 ) => void | Promise<void>;
+
+/** Throws if the content is wrong. The rule about waiting is the same as for a migration. */
+export type ContentCheck = (transaction: IDBTransaction) => Promise<void>;
 
 /** The nth entry creates layout version n. Never change one that has been released. */
 export const migrations: readonly Migration[] = [
@@ -43,26 +49,85 @@ export type OpenedDatabase =
   | { status: 'newer-version' }
   /** Another tab still uses the old layout and didn't let go in time. */
   | { status: 'blocked' }
-  /** Nothing was changed. */
+  /** There is no verified backup, so no migration was tried. Nothing was changed. */
+  | { status: 'backup-failed'; cause: unknown }
+  /** Nothing was changed. The backup stays. */
   | { status: 'migration-failed'; cause: unknown };
 
-const BLOCKED_AFTER_MS = 5000;
+const BACKUP_ATTEMPTS = 3;
 
 /**
  * Opens a database, creating or migrating it if needed.
  *
- * All migrations and the check after them run in the one transaction IndexedDB gives an
- * upgrade. If anything fails, or the browser stops, the database stays exactly as it was.
+ * An older database is backed up first (ADR 0003). No transaction covers both databases, so
+ * the upgrade begins by comparing the original with what was backed up.
  */
-export function openDatabase(
+export async function openDatabase(
   name: string,
   steps: readonly Migration[] = migrations,
+  check: ContentCheck = checkContent,
 ): Promise<OpenedDatabase> {
+  if (!(await isOlder(name, steps.length))) {
+    const opened = await upgrade(name, steps, check);
+    if (opened.status !== 'not-backed-up') return opened;
+  }
+  // One tab at a time. The browser frees the lock if the tab closes or crashes.
+  return navigator.locks.request(`migrate ${name}`, () =>
+    backUpAndUpgrade(name, steps, check),
+  );
+}
+
+async function isOlder(name: string, layout: number): Promise<boolean> {
+  if (layout === 1) return false;
+  const database = await openExisting(name);
+  database?.close();
+  return database !== undefined && database.version < layout;
+}
+
+async function backUpAndUpgrade(
+  name: string,
+  steps: readonly Migration[],
+  check: ContentCheck,
+): Promise<OpenedDatabase> {
+  for (let attempt = 0; attempt < BACKUP_ATTEMPTS; attempt += 1) {
+    let snapshot: Snapshot | undefined;
+    try {
+      // Another tab may have migrated it while this one waited for the lock.
+      if (await isOlder(name, steps.length)) {
+        snapshot = await takeSnapshot(name, check);
+        await saveBackup(snapshot);
+      }
+    } catch (cause) {
+      return { status: 'backup-failed', cause };
+    }
+    const opened = await upgrade(name, steps, check, snapshot);
+    if (opened.status !== 'not-backed-up') return opened;
+    if (snapshot) await removeBackup(snapshot);
+  }
+  const cause = new Error('The database kept changing while it was backed up.');
+  return { status: 'backup-failed', cause };
+}
+
+/**
+ * Opens a database and brings it to the newest layout. An existing one is migrated only if it
+ * still holds exactly what the snapshot does.
+ *
+ * That comparison, all migrations and the check after them run in the one transaction
+ * IndexedDB gives an upgrade. If anything fails, or the browser stops, the database stays
+ * exactly as it was.
+ */
+function upgrade(
+  name: string,
+  steps: readonly Migration[],
+  check: ContentCheck,
+  snapshot?: Snapshot,
+): Promise<OpenedDatabase | { status: 'not-backed-up' }> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(name, steps.length);
     let failure: { cause: unknown } | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let abandoned = false;
+    let backedUp = true;
     let migrating = false;
 
     request.onupgradeneeded = ({ oldVersion }) => {
@@ -73,7 +138,20 @@ export function openDatabase(
         return;
       }
       migrating = true;
-      migrate(database, transaction, steps, oldVersion).then(
+      const run = async () => {
+        if (oldVersion > 0) {
+          backedUp =
+            snapshot?.layout === oldVersion &&
+            (await holdsSnapshot(transaction, snapshot));
+          if (!backedUp) {
+            abort(transaction);
+            return;
+          }
+        }
+        for (const step of steps.slice(oldVersion)) await step(database, transaction);
+        if (oldVersion > 0) await check(transaction);
+      };
+      run().then(
         () => {
           migrating = false;
         },
@@ -110,7 +188,8 @@ export function openDatabase(
     };
     request.onerror = () => {
       clearTimeout(timer);
-      if (failure) resolve({ status: 'migration-failed', cause: failure.cause });
+      if (!backedUp) resolve({ status: 'not-backed-up' });
+      else if (failure) resolve({ status: 'migration-failed', cause: failure.cause });
       else if (request.error?.name === 'VersionError')
         resolve({ status: 'newer-version' });
       else reject(asError(request.error));
@@ -118,18 +197,8 @@ export function openDatabase(
   });
 }
 
-async function migrate(
-  database: IDBDatabase,
-  transaction: IDBTransaction,
-  steps: readonly Migration[],
-  from: number,
-): Promise<void> {
-  for (const step of steps.slice(from)) await step(database, transaction);
-  if (from > 0) await checkContent(transaction);
-}
-
 /** Compares every record with its history, so a faulty migration is never kept. */
-async function checkContent(transaction: IDBTransaction): Promise<void> {
+export async function checkContent(transaction: IDBTransaction): Promise<void> {
   const changes = transaction.objectStore('changes').index('recordIds');
   const records = transaction.objectStore('records');
   const ids = await done(records.getAllKeys());
@@ -149,41 +218,4 @@ async function checkContent(transaction: IDBTransaction): Promise<void> {
     cursor.continue();
     cursor = await done(request as IDBRequest<IDBCursor | null>);
   }
-}
-
-/** The result of one request. */
-export function done<T>(request: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => {
-      resolve(request.result);
-    };
-    request.onerror = () => {
-      reject(asError(request.error));
-    };
-  });
-}
-
-/** Settles when a transaction ends. Until then, nothing in it counts as saved. */
-export function completed(transaction: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => {
-      resolve();
-    };
-    transaction.onabort = () => {
-      reject(asError(transaction.error));
-    };
-  });
-}
-
-/** Aborts a transaction, unless it has already ended. */
-export function abort(transaction: IDBTransaction): void {
-  try {
-    transaction.abort();
-  } catch {
-    // It already ended, and its own events report how.
-  }
-}
-
-function asError(error: DOMException | null): Error {
-  return error ?? new DOMException('The transaction was aborted.', 'AbortError');
 }

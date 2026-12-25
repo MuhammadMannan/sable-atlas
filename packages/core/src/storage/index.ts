@@ -1,6 +1,7 @@
 export { decideCommit, decideReceive, stateNeededFor } from './apply';
 export type { Command, Decision, State, Writes } from './apply';
 export * from './changes';
+export { canonicalJson, copyJson } from './json';
 export { MemoryStore } from './memory';
 export { readChangeSet } from './parse';
 export * from './port';
