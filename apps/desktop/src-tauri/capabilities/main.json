@@ -1,9 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The main window may call this app's own commands and open the project's source page.",
+  "description": "The main window may call this app's own commands, match its title bar to the theme and open the project's source page.",
   "windows": ["main"],
   "permissions": [
+    "core:window:allow-set-theme",
     {
       "identifier": "opener:allow-open-url",
       "allow": [{ "url": "https://github.com/MuhammadMannan/sable-atlas" }]

@@ -7,8 +7,15 @@ import {
 } from '@tanstack/react-router';
 import { render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { AppShell } from './AppShell';
-import { ErrorScreen } from './screens';
+
+// jsdom has no layout, so it has no media queries either.
+vi.stubGlobal('matchMedia', () => ({
+  matches: true,
+  addEventListener: () => undefined,
+  removeEventListener: () => undefined,
+}));
+const { AppShell } = await import('./AppShell');
+const { ErrorScreen } = await import('./screens');
 
 it('keeps navigation available when a view crashes', async () => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined);

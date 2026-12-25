@@ -22,7 +22,7 @@ Sable Atlas is a modular monolith: one React app and one TypeScript domain core,
 | Part                                                 | State                                                                                                               |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | App shell, routing, per-view error handling          | Built                                                                                                               |
-| Design tokens, dark and light themes                 | Built in `packages/ui` ([ADR 0013](adr/0013-design-system.md)). Only the preview page shows the light theme         |
+| Design tokens, dark and light themes                 | Built in `packages/ui` ([ADR 0013](adr/0013-design-system.md)). The theme is chosen in Settings                     |
 | Platform detection, validated at the native boundary | Built                                                                                                               |
 | PixiJS rendering spike                               | Throwaway                                                                                                           |
 | Records, change history and an in-memory store       | Built in `packages/core/src/storage`. Nothing in the app uses them yet                                              |

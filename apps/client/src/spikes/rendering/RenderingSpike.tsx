@@ -1,7 +1,8 @@
-import { Badge, Panel } from '@sable/ui';
+import { Badge, Button, Notice, Panel } from '@sable/ui';
 import { getRouteApi } from '@tanstack/react-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { platform, saveSpikeReport } from '../../platform';
+import { PageTitle } from '../../shell/PageTitle';
 import {
   measureFrameRate,
   runDrawingChecks,
@@ -64,27 +65,26 @@ export function RenderingSpike() {
 
   return (
     <div className="grid max-w-5xl gap-5">
-      <h1 className="display text-display">Rendering check</h1>
+      <PageTitle>Rendering check</PageTitle>
       <p className="max-w-prose font-reading text-reading">
         Checks that the map engine draws correctly, then measures its frame rate. Keep
         this window visible. Takes about ten seconds.
       </p>
-      <button
-        type="button"
-        disabled={state.running}
+      <Button
+        variant="primary"
+        busy={state.running}
+        busyLabel="Checking…"
         onClick={() => {
           if (host.current) void runAll(host.current);
         }}
-        className="label justify-self-start border-2 border-action px-5 py-3 hover:bg-raised disabled:border-outline disabled:text-quiet"
       >
-        {state.running ? 'Checking…' : 'Run check'}
-      </button>
+        Run check
+      </Button>
+      <p role="status" className="sr-only">
+        {state.running ? 'Checking' : state.drawing ? 'Check finished' : ''}
+      </p>
       <div ref={host} className="border-2 border-rule empty:hidden" />
-      {state.error && (
-        <p role="alert" className="border-l-4 border-danger-text pl-4">
-          The check failed: {state.error}
-        </p>
-      )}
+      {state.error && <Notice tone="error">The check failed: {state.error}</Notice>}
       {state.drawing && <Report report={state.drawing} />}
       {state.frameRate && (
         <Panel title="Frame rate">
