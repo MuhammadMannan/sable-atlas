@@ -14,7 +14,7 @@ Each live session has one authority. Clients send commands. The authority valida
 
 LAN play comes first. The same TypeScript package runs in every row. The relay only forwards messages. It can read the player views it carries but never receives DM-only data.
 
-On desktop, Rust will own sockets, heartbeats and files, and the authority will run in a worker in the app's webview. If the prototype fails its tests, the same package moves to a sidecar process.
+On desktop, Rust will own sockets, heartbeats and files, and the authority will run in a worker in the app's webview. If the prototype fails its tests, the same package moves to a sidecar process. Tauri's `invoke` needs the page's `window` object, so a worker can't call Rust directly. The prototype must relay those calls through the page and measure the cost.
 
 ## Protocol contract
 
@@ -36,7 +36,7 @@ type Resume = { epoch: string; lastSeq: number };
 
 - **Identity comes from the connection.** The authority ignores any role or user ID inside a message.
 - **Save, then send.** State, event and command ID are saved in one transaction before anyone is told.
-- **Safe retries.** Repeating a `commandId` returns the first result and changes nothing.
+- **Safe retries.** A repeated `commandId` changes nothing. It is scoped to the actor and authorized again first, and no earlier result is replayed ([ADR 0011](0011-change-history.md)).
 - **`seq` is counted per viewer.** A shared counter would reveal hidden activity through its gaps.
 - **Reconnecting** with a known `epoch` and `seq` replays missed events. Otherwise the client gets a new projected snapshot.
 - **Ephemeral messages**, such as cursors and drag previews, are limited in rate, may be dropped and are never saved. Dropping a token at the end of a drag is a command.
@@ -50,7 +50,7 @@ A single-use, expiring invitation in a QR code or link is exchanged for a revoca
 
 ## Synchronization is separate
 
-Optional Supabase synchronization copies durable data between devices. It isn't part of a live session. If the same part was edited in two places, both versions are kept and the person chooses. The first release covers a DM's own devices only. Supabase doesn't apply row security to delete events, so content tables won't be published to its Realtime service.
+Optional Supabase synchronization copies durable data between devices. It isn't part of a live session. If the same part was edited in two places, both versions are kept and the person chooses, as defined in [ADR 0011](0011-change-history.md). The first release covers a DM's own devices only. Supabase doesn't apply row security to delete events, so content tables won't be published to its Realtime service.
 
 ## Limits of plain-HTTP LAN play
 

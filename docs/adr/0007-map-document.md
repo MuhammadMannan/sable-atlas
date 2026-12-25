@@ -13,4 +13,12 @@ Status: provisional, 2026-12-24. The schema is finalized in Phase 2.
 - Generated maps store the generator, version, seed and parameters. Regenerating never replaces edited elements.
 - Unknown optional data is kept and never sent to players. An unknown entry in `requires` opens the map read-only.
 
+## Phase 1 subset
+
+Phase 1 shows one static image per map. Tokens can be created, placed, moved and selected, and a token opens its linked wiki record. Token positions are saved in a scene, separate from the reusable map, and each token is its own part with its own audience.
+
+The map document above, PixiJS, grids, drawing, layers, fog, lighting and generation aren't part of Phase 1.
+
+## Phase 2
+
 The first version needs image, path, text and marker elements. Terrain, barriers, lights and connectors follow as separate kinds.

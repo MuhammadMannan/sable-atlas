@@ -38,3 +38,4 @@ Regenerate this table for each release. It was checked against the macOS build o
 - [ ] The build doesn't enable the `spike` feature, and the rendering spike page is removed
 - [ ] Dependency advisories in [SECURITY.md](../SECURITY.md) are reviewed again
 - [ ] Keyboard and screen reader checks are done by hand
+- [ ] Desktop interface: the manual checklist is done on each system. Before the Phase 7 release, these tests are automated
