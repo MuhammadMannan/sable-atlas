@@ -1,6 +1,6 @@
 # 0011: Change history, conflicts and permanent deletion
 
-Status: accepted, 2026-12-24. The change history, conflicts, retries and erasure are built in `packages/core/src/storage` and used by the in-memory, IndexedDB and SQLite stores, which has the exact types; the ones below are simplified. The desktop cleanup is built too. **Not built yet:** authorization, showing deletion statuses, and erasing assets, links and search entries. This replaces the `rev` counter in [ADR 0003](0003-local-storage.md).
+Status: accepted, 2026-12-24. The change history, conflicts, retries and erasure are built in `packages/core/src/storage` and used by the in-memory, IndexedDB and SQLite stores, which has the exact types; the ones below are simplified. The desktop cleanup is built too. Authorization of commands and retries is in `packages/core/src/gateway` ([ADR 0004](0004-visibility-and-authorization.md)). **Not built yet:** showing deletion statuses, and erasing assets, links and search entries. This replaces the `rev` counter in [ADR 0003](0003-local-storage.md).
 
 ## Context
 
@@ -218,6 +218,8 @@ Records and assets are erased in one IndexedDB transaction, and the app reports 
 The confirmation says so:
 
 > **Delete "Vex" permanently?** This erases it from this campaign and its history. You can't undo this. Backups and exported files you already made aren't changed and may still contain it.
+
+**Until backup retention and permanent erasure from backups have a policy that is implemented and tested, nothing may claim that permanent deletion removes every recoverable copy.** No such policy exists yet. On desktop, the backup made before a migration is never deleted automatically.
 
 Each backup is self-contained, with its own copy of every asset, so deleting a live asset neither damages a backup nor leaves a shared copy behind.
 

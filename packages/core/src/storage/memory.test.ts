@@ -1,34 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { ChangeSet } from './changes';
 import { MemoryStore } from './memory';
+import { openMemoryDatabase, rawState } from './memory.testing';
 import { storageTests } from './suite';
-import type { TestDatabase } from './suite';
-
-function open(campaignId: string): Promise<TestDatabase> {
-  let stepsLeft = Infinity;
-  const store = new MemoryStore(campaignId, () => {
-    stepsLeft -= 1;
-    if (stepsLeft > 0) return;
-    stepsLeft = Infinity;
-    throw new Error('interrupted');
-  });
-  return Promise.resolve({
-    store,
-    interruptBefore: (step: number) => {
-      stepsLeft = step;
-    },
-    raw: () => Promise.resolve(JSON.stringify(rawState(store))),
-  });
-}
-
-function rawState(store: MemoryStore) {
-  const { records, history, commands } = store['state'];
-  return { records: [...records], history: [...history], commands: [...commands] };
-}
 
 describe('MemoryStore', () => {
   it.each(storageTests)('$name', async (test) => {
-    await test.run(open);
+    await test.run(openMemoryDatabase);
   });
 
   it('keeps no link between an erased command and its change', async () => {

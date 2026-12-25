@@ -1,6 +1,6 @@
 # 0004: Part-level visibility and runtime authorization
 
-Status: accepted, 2026-12-24. Not implemented.
+Status: accepted, 2026-12-24. The gateway, its commands and the viewer reader are built in `packages/core/src/gateway` and tested over all three stores. **Not built yet:** event feeds, link filtering, search, exports, assets and sign-in. Nothing in the app uses the gateway yet.
 
 ## Decision
 
@@ -35,6 +35,22 @@ Every read and write goes through one trusted gateway, and authorization runs in
 - Links to hidden records are filtered as described in [ADR 0012](0012-text-and-links.md).
 
 **In Phase 1 the gateway and screens share one webview on the DM's computer.** Malicious code running there would have the DM's access, and Rust can't tell who is asking. The gateway accepts only plain, serializable messages, so in Phase 3a a network connection can sit in front of it. It then becomes a boundary between devices.
+
+## Details settled in PR 5
+
+- **Who is asking.** Trusted code opens a session for one user ID, and every request in that session is that user's. A request can't name anyone. **The gateway doesn't prove who the person is.** Phase 1 has no sign-in: the app will open the session for the person using the computer. Pairing in Phase 3a must establish the ID before it opens one.
+- **Where rights are stored.** A member is a record whose ID is the user ID. Its `access` section, always DM only, holds the role: `dm`, `player`, `spectator` or `none`. Every request reads it again. A missing, deleted, draft, conflicted or unknown role gives no access.
+- **When rights change midway.** Each command's change set checks the revisions of the member record and its role. If they changed, nothing is saved and the gateway decides again. Reads take the role and the records from the same moment.
+- **Retries** are authorized before the store is asked. The role is read once more before answering "already saved", because the store doesn't compare checks for a retry.
+- **One answer for every refusal.** `refused` means not allowed, not there, a reused command ID or an erased one. Malformed requests get a reason that never depends on stored data. Unexpected errors go to the app's own log, and the caller only gets `failed`.
+- **Conflicts are for the DM.** Only a DM is told which versions are current.
+- **Access can't be changed by accident.** Only `set-access` changes a role. No command deletes a member or the campaign's record, and nobody changes their own role, so a campaign always has a DM.
+- **The first DM** is written by `createCampaign`, which trusted code calls directly. It works once for each campaign.
+- **What players receive:** the record's ID and type, and the key and data of each section they may see, sorted by ID and key. A record with no visible section looks missing. So does one with an unknown type or a newer schema version.
+- **Section data is passed on whole.** Until record types define their content, the gateway can't check inside it. **A link or relationship in a visible section would still reveal a hidden record's ID.** The link filter in [ADR 0012](0012-text-and-links.md) must exist before any player reads a real campaign.
+- **No event feed yet.** The gateway has no way to subscribe, so nothing can leak through one.
+
+**The gateway is the only way in by agreement, not by force.** Code in the same webview can still open a store or call the desktop storage commands directly. Phase 1 accepts this, as described above. The app must create the gateway in one place and give screens only a session.
 
 ## Required test
 

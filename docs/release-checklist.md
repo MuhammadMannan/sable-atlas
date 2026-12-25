@@ -32,6 +32,10 @@ Regenerate this table for each release. It was checked against the macOS build o
 ## Stored data
 
 - [ ] **Gate: no second IndexedDB layout is released until backup-before-migration is implemented and tested in the browser** ([ADR 0003](adr/0003-local-storage.md)). Check that `migrations` in `apps/client/src/platform/indexeddb/database.ts` still has one entry, or that the backup and its tests exist
+- [ ] **Gate: the SQLite and IndexedDB stores are reached only through the permission gateway.** No screen or connection holds a store, and the gateway tests pass over every store ([ADR 0004](adr/0004-visibility-and-authorization.md))
+- [ ] **Gate: nothing claims that permanent deletion removes every recoverable copy** until backup retention and permanent erasure from backups are implemented and tested. Check the app, the site and the documentation. Backups made before a desktop migration may still contain deleted content ([ADR 0011](adr/0011-change-history.md))
+- [ ] Sudden power loss while saving is tested on real hardware, or listed as untested
+- [ ] The time to open a large campaign is measured, or listed as unmeasured
 - [ ] No released layout was edited, in `migrations` or in `layout.rs`. Changes are added as a new layout
 
 ## Builds

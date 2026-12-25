@@ -19,18 +19,25 @@ Sable Atlas is a modular monolith: one React app and one TypeScript domain core,
 
 ## What exists now
 
-| Part                                                   | State                                                                                                               |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| App shell, routing, per-view error handling            | Built                                                                                                               |
-| Design tokens                                          | Built                                                                                                               |
-| Platform detection, validated at the native boundary   | Built                                                                                                               |
-| PixiJS rendering spike                                 | Throwaway                                                                                                           |
-| Records, change history and an in-memory store         | Built in `packages/core/src/storage`. Nothing in the app uses them yet                                              |
-| IndexedDB store and its migrations                     | Built in `apps/client/src/platform/indexeddb`. Nothing in the app uses it yet                                       |
-| SQLite store, its migrations and desktop cleanup       | Built in `apps/client/src/platform/sqlite` and `apps/desktop/src-tauri/src/storage`. Nothing in the app uses it yet |
-| Permissions, archives, maps, sessions, rulesets and AI | Documented only, in the [ADRs](adr/README.md)                                                                       |
+| Part                                                 | State                                                                                                               |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| App shell, routing, per-view error handling          | Built                                                                                                               |
+| Design tokens                                        | Built                                                                                                               |
+| Platform detection, validated at the native boundary | Built                                                                                                               |
+| PixiJS rendering spike                               | Throwaway                                                                                                           |
+| Records, change history and an in-memory store       | Built in `packages/core/src/storage`. Nothing in the app uses them yet                                              |
+| IndexedDB store and its migrations                   | Built in `apps/client/src/platform/indexeddb`. Nothing in the app uses it yet                                       |
+| SQLite store, its migrations and desktop cleanup     | Built in `apps/client/src/platform/sqlite` and `apps/desktop/src-tauri/src/storage`. Nothing in the app uses it yet |
+| Permission gateway, commands and viewer reader       | Built in `packages/core/src/gateway`. Nothing in the app uses it yet                                                |
+| Archives, maps, sessions, rulesets and AI            | Documented only, in the [ADRs](adr/README.md)                                                                       |
 
 Folders for later parts are added when their phase starts.
+
+## Rules for campaign data
+
+- **Screens never hold a store.** The app opens the store, creates one gateway for it, and gives screens a session ([ADR 0004](adr/0004-visibility-and-authorization.md)).
+- **Neither store may be connected to a user-facing feature before the permission gateway is implemented and verified.** The gateway is built and tested over both stores. The step that connects them must go through it.
+- Players must not read a real campaign before links to hidden records are filtered ([ADR 0012](adr/0012-text-and-links.md)).
 
 ## Web hosting
 

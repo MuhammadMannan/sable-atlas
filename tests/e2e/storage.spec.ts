@@ -1,4 +1,4 @@
-import { storageTests } from '@sable/core/testing';
+import { gatewayTests, storageTests } from '@sable/core/testing';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import type { StoragePage } from '../storage/page';
 import { scenarios } from '../storage/scenarios';
@@ -15,14 +15,21 @@ async function openPage(page: Page): Promise<Page> {
   return page;
 }
 
-test.describe('IndexedDB passes the shared storage suite', () => {
-  for (const { name } of storageTests) {
-    test(name, async ({ page }) => {
-      await openPage(page);
-      await page.evaluate((item) => window.storagePage.runShared(item), name);
-    });
-  }
-});
+const sharedSuites = {
+  'IndexedDB passes the shared storage suite': storageTests,
+  'The permission gateway over IndexedDB': gatewayTests,
+};
+
+for (const [title, tests] of Object.entries(sharedSuites)) {
+  test.describe(title, () => {
+    for (const { name } of tests) {
+      test(name, async ({ page }) => {
+        await openPage(page);
+        await page.evaluate((item) => window.storagePage.runShared(item), name);
+      });
+    }
+  });
+}
 
 test.describe('IndexedDB', () => {
   for (const name of Object.keys(scenarios)) {

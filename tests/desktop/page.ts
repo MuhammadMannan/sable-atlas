@@ -1,5 +1,5 @@
 import type { ChangeSet, StoredChange } from '@sable/core';
-import { storageTests, type TestDatabase } from '@sable/core/testing';
+import { gatewayTests, storageTests, type TestDatabase } from '@sable/core/testing';
 import { invoke } from '@tauri-apps/api/core';
 import { openSqliteStore } from '../../apps/client/src/platform/sqlite/store';
 import { body, CAMPAIGN, edit, equal, rejects } from '../storage/helpers';
@@ -258,6 +258,9 @@ const modes: Record<string, () => Promise<unknown>> = {
     };
     for (const test of storageTests) {
       await run(`shared: ${test.name}`, () => test.run(openTestDatabase));
+    }
+    for (const test of gatewayTests) {
+      await run(`gateway: ${test.name}`, () => test.run(openTestDatabase));
     }
     for (const [name, action] of Object.entries(scenarios)) {
       await run(`SQLite: ${name}`, action);
