@@ -1,6 +1,6 @@
 # 0011: Change history, conflicts and permanent deletion
 
-Status: accepted, 2026-12-24. The change history, conflicts, retries and erasure are built for the in-memory store in `packages/core/src/storage`, which has the exact types; the ones below are simplified. **Not built yet:** the databases, authorization, deletion statuses and cleanup, and erasing assets, links and search entries. This replaces the `rev` counter in [ADR 0003](0003-local-storage.md).
+Status: accepted, 2026-12-24. The change history, conflicts, retries and erasure are built in `packages/core/src/storage` and used by the in-memory and IndexedDB stores, which has the exact types; the ones below are simplified. **Not built yet:** SQLite, authorization, deletion statuses and cleanup, and erasing assets, links and search entries. This replaces the `rev` counter in [ADR 0003](0003-local-storage.md).
 
 ## Context
 
