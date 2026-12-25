@@ -1,6 +1,6 @@
 # 0006: Tauri 2 for desktop and PixiJS for maps
 
-Status: accepted, 2026-12-24. The drawing checks pass on macOS (locally), and on Windows and Linux (in CI). **Speed on Windows and Linux is untested.**
+Status: accepted, 2026-12-24. The drawing checks pass in CI on macOS, Windows and Linux desktop. **Speed on real Windows and Linux hardware is untested.**
 
 ## Context
 
@@ -73,7 +73,21 @@ The CI workflow runs the drawing checks on macOS, Windows and Linux. Results of 
 
 Firefox on Linux needs a display to create a WebGL context, even when headless. The image already has Mesa's software renderer, so CI only adds `xvfb-run`.
 
-CI machines draw in software, so CI never shows real frame rates.
+### Follow-up CI run
+
+Results of [run 51700570882](https://github.com/MuhammadMannan/sable-atlas/actions/runs/51700570882), for commit `64678a2`, with the virtual display added:
+
+| Job                    | Result                        |
+| ---------------------- | ----------------------------- |
+| macOS desktop          | Passed, 7 of 7 drawing checks |
+| Windows desktop        | Passed, 7 of 7 drawing checks |
+| Linux desktop          | Passed, 7 of 7 drawing checks |
+| Chromium browser tests | Passed                        |
+| Firefox browser tests  | Passed                        |
+| WebKit browser tests   | Passed                        |
+| DCO check              | Passed                        |
+
+**CI shows that maps draw correctly, not that they draw fast.** It doesn't measure frame rate, and its machines don't represent real Windows or Linux hardware.
 
 ## Consequences
 
