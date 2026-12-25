@@ -1,6 +1,6 @@
 import { PRODUCT } from '@sable/core';
 import { IconButton } from '@sable/ui';
-import { Outlet, useRouter } from '@tanstack/react-router';
+import { Outlet, useChildMatches, useRouter } from '@tanstack/react-router';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { rememberSidebar, sidebarStartsCollapsed } from '../device';
 import { CloseIcon, CollapseIcon, ExpandIcon, MenuIcon } from './icons';
@@ -62,6 +62,7 @@ function useScrollKeys() {
 
 export function AppShell() {
   const sidebar = useMatches(hasSidebar);
+  const page = useChildMatches({ select: (matches) => matches.at(-1)?.pathname });
   useFocusAfterNavigation();
   useScrollKeys();
   return (
@@ -75,7 +76,10 @@ export function AppShell() {
         Skip to content
       </a>
       {sidebar ? <Sidebar /> : <TopBar />}
+      {/* A new element for each page. Browsers keep a smooth scroll going on the old one,
+          which would move the next page away from its top. */}
       <main
+        key={page}
         id="main"
         tabIndex={-1}
         className="min-h-0 min-w-0 flex-1 overflow-y-auto p-5 outline-none sm:p-8 lg:p-10"

@@ -126,6 +126,54 @@ for (const [layout, width] of Object.entries({ full: 1280, rail: 900 })) {
   });
 }
 
+test('starts at the top after leaving a page that is still scrolling', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  // Follows a link in the first frame in which a key press has moved the page.
+  const leaveWhileScrolling = async (key: string, place: string) => {
+    const left = page.evaluate(
+      (name) =>
+        new Promise<void>((resolve) => {
+          const main = document.querySelector('#main');
+          const start = main?.scrollTop;
+          const check = () => {
+            if (main?.scrollTop === start) {
+              requestAnimationFrame(check);
+              return;
+            }
+            document.querySelector<HTMLElement>(`a[aria-label="${name}"]`)?.click();
+            resolve();
+          };
+          check();
+        }),
+      place,
+    );
+    await page.keyboard.press(key);
+    await left;
+    await expect(title(page)).toHaveText(place);
+  };
+  // A leftover animation moves the page after it opens, so one look isn't enough.
+  const highest = () =>
+    page.evaluate(async () => {
+      let top = 0;
+      const end = performance.now() + 700;
+      while (performance.now() < end) {
+        top = Math.max(top, document.querySelector('#main')?.scrollTop ?? NaN);
+        await new Promise(requestAnimationFrame);
+      }
+      return top;
+    });
+
+  await page.goto('/design');
+  await expect(title(page)).toBeVisible();
+  await leaveWhileScrolling('End', 'Settings');
+  expect(await highest()).toBe(0);
+  // The new page still scrolls.
+  await page.keyboard.press('End');
+  await expect.poll(() => scrollOf(page)).toBeGreaterThan(0);
+});
+
 test('collapses the sidebar, keeps focus and remembers it', async ({ page }) => {
   await page.goto('/');
   const sidebar = page.getByRole('banner');
