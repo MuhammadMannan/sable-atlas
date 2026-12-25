@@ -27,9 +27,12 @@ async function expectCorrectDrawing(page: Page) {
   await output.or(failure).first().waitFor({ state: 'attached' });
   // Report the page's own error now. Waiting for a report that can't come hides it.
   if ((await output.count()) === 0) {
-    throw new Error(
-      (await failure.textContent()) ?? 'The check failed without a message.',
-    );
+    const reason = (await failure.textContent()) ?? 'The check failed without a message.';
+    // Firefox gives the full reason for a WebGL failure only in its console.
+    const details = (await page.consoleMessages())
+      .map((message) => message.text())
+      .filter((text) => /webgl/i.test(text));
+    throw new Error([reason, ...details].join('\n'));
   }
   const report = JSON.parse((await output.textContent()) ?? '') as Report;
   expect(report.checks.map((check) => check.name)).toEqual(CHECKS);
@@ -78,6 +81,7 @@ test('missing WebGL is reported at once with the reason', async ({ page }) => {
       'getContext',
       function (this: HTMLCanvasElement, kind: string, ...rest: unknown[]) {
         if (!kind.includes('webgl')) return original.call(this, kind, ...rest);
+        console.warn('WebGL creation failed: full reason');
         this.dispatchEvent(
           new WebGLContextEvent('webglcontextcreationerror', {
             statusMessage: 'no driver',
@@ -88,7 +92,7 @@ test('missing WebGL is reported at once with the reason', async ({ page }) => {
     );
   });
   await page.goto('/spikes/rendering?autorun=1');
-  await expect(expectCorrectDrawing(page)).rejects.toThrow(
-    'WebGL is unavailable: no driver',
-  );
+  const result = expectCorrectDrawing(page);
+  await expect(result).rejects.toThrow('WebGL is unavailable: no driver');
+  await expect(result).rejects.toThrow('WebGL creation failed: full reason');
 });
