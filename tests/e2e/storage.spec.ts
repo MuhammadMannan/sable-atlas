@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { gatewayTests, storageTests } from '@sable/core/testing';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { backupScenarios, type Stage } from '../storage/backup';
 import type { StoragePage } from '../storage/page';
 import { scenarios } from '../storage/scenarios';
 
@@ -39,6 +41,62 @@ test.describe('IndexedDB', () => {
     });
   }
 
+  for (const name of Object.keys(backupScenarios)) {
+    test(name, async ({ page }) => {
+      await openPage(page);
+      await page.evaluate((item) => window.storagePage.runScenario(item), name);
+    });
+  }
+
+  test('keeps every edit another tab saves while this one migrates', async ({
+    page,
+    context,
+  }) => {
+    await openPage(page);
+    const other = await openPage(await context.newPage());
+    const reported: string[] = [];
+    const enough = new Promise<void>((resolve) => {
+      other.on('console', (message) => {
+        reported.push(message.text());
+        if (reported.length === 20) resolve();
+      });
+    });
+    const writing = other
+      .evaluate(() =>
+        window.storagePage.saveEdits(100_000, (id) => {
+          console.log(id);
+        }),
+      )
+      .catch(() => 'stopped');
+    await enough;
+    const { ids } = await page.evaluate(() => window.storagePage.savedEdits());
+    // The migration closes the other tab's database, so its next edit fails.
+    expect(await writing).toBe('stopped');
+    expect(ids).toEqual(reported);
+  });
+
+  test('refuses to migrate when the backup really has no room', async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', 'Only Chromium can set a storage limit.');
+    await openPage(page);
+    const devtools = await page.context().newCDPSession(page);
+    await devtools.send('Storage.overrideQuotaForOrigin', {
+      origin: 'http://localhost:4174',
+      quotaSize: 40_000_000,
+    });
+    // The campaign fits, but not a second copy of it.
+    await page.evaluate(() => window.storagePage.fill(3));
+    const result = await page.evaluate(() => window.storagePage.migrateWithoutRoom());
+    expect(result.cause).toContain('QuotaExceededError');
+    expect(result).toMatchObject({
+      status: 'backup-failed',
+      intact: true,
+      databases: ['main'],
+    });
+  });
+
   test('reports real full storage', async ({ page, browserName }) => {
     test.skip(browserName !== 'chromium', 'Only Chromium can set a storage limit.');
     await openPage(page);
@@ -54,7 +112,12 @@ test.describe('IndexedDB', () => {
 });
 
 test.describe('IndexedDB after restarting the browser', () => {
-  type Start = () => Promise<{ context: BrowserContext; page: Page }>;
+  type Start = () => Promise<{
+    context: BrowserContext;
+    page: Page;
+    /** Ends the browser's processes at once, as a crash would. */
+    kill: () => void;
+  }>;
   const restartTest = test.extend<{ start: Start }>({
     // A profile on disk, unlike the other tests, which keep theirs in memory.
     start: async ({ playwright, browserName, launchOptions }, provide, testInfo) => {
@@ -64,7 +127,10 @@ test.describe('IndexedDB after restarting the browser', () => {
         const browser = playwright[browserName];
         const context = await browser.launchPersistentContext(profile, launchOptions);
         contexts.push(context);
-        return { context, page: await openPage(await context.newPage()) };
+        const kill = () => {
+          execFileSync('pkill', ['-9', '-f', profile]);
+        };
+        return { context, page: await openPage(await context.newPage()), kill };
       });
       for (const context of contexts) await context.close();
     },
@@ -108,4 +174,43 @@ test.describe('IndexedDB after restarting the browser', () => {
     // The last edits may have been saved without being reported in time.
     expect(ids.slice(0, reported.length)).toEqual(reported);
   });
+
+  const stages: Record<Stage, 'no-backup' | 'restored'> = {
+    'writing the backup': 'no-backup',
+    'before verification': 'restored',
+    migrating: 'restored',
+  };
+  for (const [stage, left] of Object.entries(stages)) {
+    restartTest(`survives a killed browser: ${stage}`, async ({ start }) => {
+      const { page, kill } = await start();
+      const { before } = await page.evaluate(() => window.storagePage.prepare());
+      const stopped = page.waitForEvent(
+        'console',
+        (message) => message.text() === 'here',
+      );
+      const migrating = page
+        .evaluate(
+          (item) =>
+            window.storagePage.migrateAndStop(item, () => {
+              console.log('here');
+            }),
+          stage as Stage,
+        )
+        .catch(() => 'killed');
+      await stopped;
+      kill();
+      expect(await migrating).toBe('killed');
+
+      const { page: reopened } = await start();
+      const state = await reopened.evaluate(() => window.storagePage.stateAfterStop());
+      expect(state).toEqual({
+        main: before,
+        interrupted: left,
+        interruptedContent: left === 'restored' ? before : undefined,
+        retried: 'open',
+        restored: 'restored',
+        copy: before,
+      });
+    });
+  }
 });

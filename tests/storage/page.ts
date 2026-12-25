@@ -1,7 +1,15 @@
 import { gatewayTests, storageTests } from '@sable/core/testing';
 import {
+  backupScenarios,
+  fill,
+  migrateAndStop,
+  migrateWithoutRoom,
+  stateAfterStop,
+} from './backup';
+import {
   fillStorage,
   openTestDatabase,
+  prepare,
   savedEdits,
   saveEdits,
   scenarios,
@@ -14,13 +22,18 @@ const page = {
     await test.run(openTestDatabase);
   },
   async runScenario(name: string): Promise<void> {
-    const scenario = scenarios[name];
+    const scenario = scenarios[name] ?? backupScenarios[name];
     if (!scenario) throw new Error(`no scenario is called ${name}`);
     await scenario();
   },
   fillStorage,
+  fill,
+  migrateAndStop,
+  migrateWithoutRoom,
+  prepare,
   savedEdits,
   saveEdits,
+  stateAfterStop,
 };
 
 export type StoragePage = typeof page;

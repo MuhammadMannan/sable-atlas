@@ -20,8 +20,9 @@ import type {
   StoredRecord,
   Writes,
 } from '@sable/core';
-import { abort, completed, done, migrations, openDatabase } from './database';
+import { migrations, openDatabase } from './database';
 import type { ChangeRow, OpenedDatabase } from './database';
+import { abort, completed, done } from './requests';
 
 type OpenedStore =
   { status: 'open'; store: IndexedDbStore } | Exclude<OpenedDatabase, { status: 'open' }>;

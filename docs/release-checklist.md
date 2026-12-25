@@ -31,10 +31,10 @@ Regenerate this table for each release. It was checked against the macOS build o
 
 ## Stored data
 
-- [ ] **Gate: no second IndexedDB layout is released until backup-before-migration is implemented and tested in the browser** ([ADR 0003](adr/0003-local-storage.md)). Check that `migrations` in `apps/client/src/platform/indexeddb/database.ts` still has one entry, or that the backup and its tests exist. The same gate covers the device database in [ADR 0014](adr/0014-campaign-identity-and-catalog.md), once it exists
+- [ ] **Gate: no second IndexedDB layout is released until backup-before-migration is implemented and tested in the browser** ([ADR 0003](adr/0003-local-storage.md)). The backup and its tests are in `backup.ts` beside `apps/client/src/platform/indexeddb/database.ts`. Check that they are merged and pass in all three browsers, that a test covers the real new layout, and that nothing opens a database without `openDatabase`. The same gate covers the device database in [ADR 0014](adr/0014-campaign-identity-and-catalog.md), which may not be added at all before then
 - [ ] **Gate: the SQLite and IndexedDB stores are reached only through the permission gateway.** No screen or connection holds a store, and the gateway tests pass over every store ([ADR 0004](adr/0004-visibility-and-authorization.md))
 - [ ] **Gate: no player reads a real campaign, in the app or an export, before links to hidden records are filtered** ([ADR 0012](adr/0012-text-and-links.md))
-- [ ] **Gate: nothing claims that permanent deletion removes every recoverable copy** until backup retention and permanent erasure from backups are implemented and tested. Check the app, the site and the documentation. Backups made before a desktop migration may still contain deleted content ([ADR 0011](adr/0011-change-history.md))
+- [ ] **Gate: nothing claims that permanent deletion removes every recoverable copy** until backup retention and permanent erasure from backups are implemented and tested. Check the app, the site and the documentation. Backups made before a migration, on desktop or in the browser, may still contain deleted content ([ADR 0011](adr/0011-change-history.md))
 - [ ] Sudden power loss while saving is tested on real hardware, or listed as untested
 - [ ] The time to open a large campaign is measured, or listed as unmeasured
 - [ ] No released layout was edited, in `migrations` or in `layout.rs`. Changes are added as a new layout

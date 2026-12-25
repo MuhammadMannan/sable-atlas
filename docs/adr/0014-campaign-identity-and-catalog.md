@@ -1,6 +1,6 @@
 # 0014: Campaign identity and the campaign catalog
 
-Status: accepted, 2026-12-25. **Documented only.** Implementation starts in Phase 1B ([plan](../phase-1-plan.md)).
+Status: accepted, 2026-12-25. **Documented only.** Implementation starts in Phase 1B ([plan](../phase-1-plan.md)). Changed in Phase 1B.3a: archiving is kept on the device instead of in the campaign, and the backup gate also blocks the device database's first layout.
 
 ## Context
 
@@ -57,18 +57,19 @@ Required tests: a planted secret, role, member ID and hidden record ID appear no
 
 One small database on each device, separate from every campaign:
 
-| Data                                                                                              | If it is lost                                  |
-| ------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| Catalog: campaign ID, name, cover, archived, last opened, and the revision these were copied from | Rebuilt from the campaigns, except last opened |
-| Which member this device is in each campaign                                                      | Recovered as described above                   |
-| Installation ID and change counter                                                                | Replaced together, so no pair is used twice    |
+| Data                                                                                    | If it is lost                                  |
+| --------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| Catalog: campaign ID, name, cover, last opened, and the revision these were copied from | Rebuilt from the campaigns, except last opened |
+| Archived state                                                                          | Lost. The campaign returns to the main list    |
+| Which member this device is in each campaign                                            | Recovered as described above                   |
+| Installation ID and change counter                                                      | Replaced together, so no pair is used twice    |
 
 On desktop it is a small SQLite file owned by Rust. In the browser it is its own IndexedDB database.
 
 ### Keeping the catalog right
 
 - **Creating:** note the campaign ID as "creating", save the whole campaign in one commit, then fill in the entry.
-- **Changing a name, cover or archived state:** mark the entry "needs checking", save the campaign, then copy what was saved and clear the mark.
+- **Changing a name or cover:** mark the entry "needs checking", save the campaign, then copy what was saved and clear the mark.
 - **After a crash,** unfinished and marked entries are read again from their campaign. An entry whose campaign was never saved is dropped.
 - Opening a campaign compares revisions and repairs its entry.
 - Copying runs one at a time for each campaign, so an older name can't replace a newer one.
@@ -97,25 +98,27 @@ There are two kinds of IndexedDB database, each with its own layout number:
 |               | Campaign database                | Device database                            |
 | ------------- | -------------------------------- | ------------------------------------------ |
 | How many      | One for each campaign            | One for each browser profile               |
-| Contains      | The only live copy of a campaign | An index, and notes that can be made again |
-| Layout today  | 1, unchanged by this ADR         | Doesn't exist. Its first will be 1         |
+| Contains      | The only live copy of a campaign | An index, and this device's own notes      |
+| Layout today  | 1, unchanged by this ADR         | Doesn't exist. **Blocked by the gate too** |
 | Second layout | **Blocked by the gate**          | **Blocked by the gate**                    |
 
-**Adding the device database doesn't bypass the gate:**
+**The device database waits for the gate as well:**
 
-- Creating a new, empty database at layout 1 migrates nothing. No existing data is read, moved or changed.
+- **It may not be added, not even at its first layout, until backup-before-migration is implemented, tested and merged.** Creating an empty database migrates nothing, but its installation ID, counter and notes can't all be made again, so its first layout must not ship without a safe way to a second. Phase 1B.3a builds the backup ([ADR 0003](0003-local-storage.md)). Adding the device database is a separate step that needs its own approval.
 - The campaign database keeps layout 1 and its three stores, and campaign content keeps schema version 1.
 - The gate exists because a failed migration could destroy the only copy of a campaign. The device database must never hold the only copy of campaign content. **Campaign data may not be put there to avoid changing the campaign layout.**
-- The gate covers the device database too, although most of it can be rebuilt. One rule without exceptions is easier to keep.
 
 ## Archiving, removing and erasing
 
-| Action                  | What it does                                                           | What it keeps                      | When                                               |
-| ----------------------- | ---------------------------------------------------------------------- | ---------------------------------- | -------------------------------------------------- |
-| **Archive**             | Moves the campaign to an "Archived" list. Saved in the campaign itself | Everything. It can be undone       | Phase 1B                                           |
-| **Remove from library** | Hides it on this device. It can be added back                          | All campaign data and backups      | Plan PR 11                                         |
-| **Permanently erase**   | Deletes the campaign's data                                            | Exports and other copies elsewhere | Plan PR 11, after a backup-retention policy exists |
+| Action                  | What it does                                                 | What it keeps                      | When                                               |
+| ----------------------- | ------------------------------------------------------------ | ---------------------------------- | -------------------------------------------------- |
+| **Archive**             | Moves the campaign to an "Archived" list on this device only | Everything. It can be undone       | Phase 1B                                           |
+| **Remove from library** | Hides it on this device. It can be added back                | All campaign data and backups      | Plan PR 11                                         |
+| **Permanently erase**   | Deletes the campaign's data                                  | Exports and other copies elsewhere | Plan PR 11, after a backup-retention policy exists |
 
+- **Archiving is a personal choice, not campaign data.** It is kept on the device, never in the campaign, its history, a backup or an export. An imported campaign therefore starts unarchived.
+- **It should belong to a member:** one entry for each campaign and member, so two people sharing a campaign can archive it independently.
+- **Until the app can tell reliably which member is using it, there is one entry for each campaign on each installation.** The device's note of a member isn't proof of who is there. A later version adds the member to the entry. Archiving gives and removes no access, so it needs no authorization.
 - Removing must say: "This only hides the campaign on this device. Its data stays here and still uses space." **Nothing may suggest that it deletes anything.**
 - For a missing campaign, "Remove from list" clears only the entry.
 - On desktop, backups made before a migration are inside the campaign's folder, so erasing the folder would delete them too. That needs the policy in [ADR 0011](0011-change-history.md) first.

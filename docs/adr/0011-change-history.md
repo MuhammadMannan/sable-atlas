@@ -223,7 +223,7 @@ The confirmation says so:
 
 Archiving a campaign or removing it from the library deletes nothing, and must never be described as deletion ([ADR 0014](0014-campaign-identity-and-catalog.md)).
 
-**Until backup retention and permanent erasure from backups have a policy that is implemented and tested, nothing may claim that permanent deletion removes every recoverable copy.** No such policy exists yet. On desktop, the backup made before a migration is never deleted automatically.
+**Until backup retention and permanent erasure from backups have a policy that is implemented and tested, nothing may claim that permanent deletion removes every recoverable copy.** No such policy exists yet. The backup made before a migration, on desktop or in the browser, is never deleted automatically after the migration succeeds.
 
 Each backup is self-contained, with its own copy of every asset, so deleting a live asset neither damages a backup nor leaves a shared copy behind.
 
