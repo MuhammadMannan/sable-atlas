@@ -208,6 +208,17 @@ function buildScene(app: Application) {
   return { world, step };
 }
 
+/** Asks the browser why it refuses a WebGL context. */
+function webglFailureReason(): string {
+  let reason = '';
+  const canvas = document.createElement('canvas');
+  canvas.addEventListener('webglcontextcreationerror', (event) => {
+    reason = (event as WebGLContextEvent).statusMessage;
+  });
+  canvas.getContext('webgl2');
+  return reason || 'the browser gave no reason.';
+}
+
 async function withApp<T>(
   host: HTMLElement,
   task: (app: Application) => T | Promise<T>,
@@ -226,7 +237,7 @@ async function withApp<T>(
     app.canvas.style.width = '100%';
     app.canvas.style.height = 'auto';
     if (app.renderer.name !== 'webgl') {
-      throw new Error('WebGL is unavailable, so the map cannot be drawn.');
+      throw new Error(`WebGL is unavailable: ${webglFailureReason()}`);
     }
     return await task(app);
   } finally {

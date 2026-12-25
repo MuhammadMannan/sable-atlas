@@ -14,4 +14,5 @@ Status: accepted, 2026-12-24
 ## Notes
 
 - Playwright's Firefox can't start on macOS 27 without its own data folder. `playwright.config.ts` has a temporary workaround.
+- Playwright's Firefox needs a display on Linux, or WebGL fails and so do the rendering tests. On a machine without one, use `xvfb-run -a npm run test:e2e`.
 - Playwright doesn't drive the desktop webview. The drawing checks and Rust tests cover the desktop build in CI.
