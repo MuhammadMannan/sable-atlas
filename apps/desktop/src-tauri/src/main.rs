@@ -66,6 +66,7 @@ fn main() {
             #[cfg(feature = "storage-test")]
             let folder = testing::folder();
             app.manage(campaigns::Storage::new(folder.join("campaigns")));
+            app.manage(campaigns::DeviceStorage::new(folder.join("device")));
             Ok(())
         });
     #[cfg(feature = "storage-test")]
@@ -83,6 +84,9 @@ fn main() {
             campaigns::load_for_change,
             campaigns::save_change,
             campaigns::finish_erasing,
+            campaigns::open_device,
+            campaigns::take_change_number,
+            campaigns::close_device,
             #[cfg(feature = "spike")]
             save_spike_report,
             #[cfg(feature = "storage-test")]
@@ -105,6 +109,10 @@ fn main() {
             testing::test_leave_copies,
             #[cfg(feature = "storage-test")]
             testing::test_raw,
+            #[cfg(feature = "storage-test")]
+            testing::test_open_device,
+            #[cfg(feature = "storage-test")]
+            testing::test_wait_for_others,
         ])
         .run(tauri::generate_context!())
         .expect("failed to start Sable Atlas");

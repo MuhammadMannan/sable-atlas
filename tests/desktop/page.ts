@@ -1,6 +1,12 @@
-import type { ChangeSet, StoredChange } from '@sable/core';
-import { gatewayTests, storageTests, type TestDatabase } from '@sable/core/testing';
+import type { ChangeSet, DevicePort, StoredChange } from '@sable/core';
+import {
+  deviceTests,
+  gatewayTests,
+  storageTests,
+  type TestDatabase,
+} from '@sable/core/testing';
 import { invoke } from '@tauri-apps/api/core';
+import { openSqliteDevice } from '../../apps/client/src/platform/sqlite/device';
 import { openSqliteStore } from '../../apps/client/src/platform/sqlite/store';
 import { body, CAMPAIGN, edit, equal, rejects } from '../storage/helpers';
 
@@ -56,6 +62,36 @@ async function openTestDatabase(campaignId: string): Promise<TestDatabase> {
     },
     raw: async () => JSON.stringify(await files(folder)),
   };
+}
+
+/** Opens the app's own device database, or a separate one with a name. */
+async function openDevice(name?: string) {
+  const opened = await openSqliteDevice(
+    name === undefined
+      ? {}
+      : {
+          openDevice: (proposedId) =>
+            invoke('test_open_device', { device: name, proposedId }),
+        },
+  );
+  if (opened.status !== 'open') throw new Error(`could not open: ${opened.status}`);
+  return opened;
+}
+
+let deviceSets = 0;
+
+/** Device names start afresh for each shared test. */
+function newDevices(): (name: string) => Promise<DevicePort> {
+  deviceSets += 1;
+  const prefix = `test-${String(deviceSets)}`;
+  return async (name) => (await openDevice(`${prefix}-${name}`)).device;
+}
+
+async function takeNumbers(count: number) {
+  const { device, created } = await openDevice();
+  const numbers: number[] = [];
+  for (let taken = 0; taken < count; taken += 1) numbers.push(await device.takeNumber());
+  return { installationId: device.installationId, created, numbers };
 }
 
 /** Creates a campaign with a saved edit. */
@@ -262,10 +298,31 @@ const modes: Record<string, () => Promise<unknown>> = {
     for (const test of gatewayTests) {
       await run(`gateway: ${test.name}`, () => test.run(openTestDatabase));
     }
+    for (const test of deviceTests) {
+      await run(`device: ${test.name}`, () => test.run(newDevices()));
+    }
     for (const [name, action] of Object.entries(scenarios)) {
       await run(`SQLite: ${name}`, action);
     }
     return { results };
+  },
+
+  /** Several copies of the app do this at once. */
+  async 'device-together'() {
+    await invoke('test_wait_for_others', { copies: 3 });
+    const result = await takeNumbers(20);
+    // Every copy still has it open here, so they really share it.
+    await invoke('test_wait_for_others', { copies: 6 });
+    return result;
+  },
+
+  /** Takes one number, and creates the database if there is none. */
+  device: () => takeNumbers(1),
+
+  /** Takes numbers until the runner kills the app, and logs each one. */
+  async 'device-numbers'() {
+    const { device } = await openDevice();
+    for (;;) await log(String(await device.takeNumber()));
   },
 
   /** Saves until the runner kills the app, and logs each edit once it is saved. */

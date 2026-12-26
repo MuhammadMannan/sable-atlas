@@ -39,10 +39,12 @@ pub fn sync(path: &Path) -> Result<()> {
 /// Replaces `to` with `from` in one step, so a crash leaves one or the other.
 pub fn replace(from: &Path, to: &Path) -> Result<()> {
     fs::rename(from, to)?;
-    // Makes the new name last through a power cut. Windows has no such call for folders.
-    if cfg!(unix)
-        && let Some(folder) = to.parent()
-    {
+    to.parent().map_or(Ok(()), sync_folder)
+}
+
+/// Makes new names in a folder last through a power cut. Windows has no such call.
+pub fn sync_folder(folder: &Path) -> Result<()> {
+    if cfg!(unix) {
         File::open(folder)?.sync_all()?;
     }
     Ok(())

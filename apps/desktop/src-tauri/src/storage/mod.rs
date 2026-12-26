@@ -1,10 +1,12 @@
-//! Campaign databases on desktop (docs/adr/0003 and 0011).
+//! Campaign databases (docs/adr/0003 and 0011) and the device database (docs/adr/0014) on
+//! desktop.
 //!
 //! The rules for changes are in `packages/core`. This module only loads, saves and cleans up.
 //! The webview calls a fixed set of commands and can't send SQL or paths.
 
 mod campaign;
 pub mod commands;
+mod device;
 mod faults;
 mod files;
 mod layout;

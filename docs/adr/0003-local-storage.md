@@ -77,7 +77,7 @@ interface AssetPort {
 | Layout           | One folder per campaign: database, assets, backups | One database per campaign, and a small catalog      |
 | Access           | Narrow Rust commands. The webview can't send SQL   | Directly, from the storage adapter only             |
 | Durability       | Write-ahead log with `synchronous=FULL`            | `durability: 'strict'`                              |
-| Multiple windows | One running copy of the app                        | Tabs notify each other; a stale write is a conflict |
+| Multiple windows | Several copies may run, one for each open campaign | Tabs notify each other; a stale write is a conflict |
 
 - **One database per campaign** contains damage, backups, migrations and deletion, and stops one campaign's query from returning another's data. Searching across campaigns would need extra work.
 - Assets are saved before the record that refers to them, so a crash leaves an unused file, not a broken link.
@@ -95,7 +95,7 @@ interface AssetPort {
 - **Browser migrations** run in the one transaction IndexedDB gives an upgrade, instead of on a copy. Every record is then compared with its history. If a step or that check fails, the database stays exactly as it was. A migration may wait only for that transaction's own requests.
 - **Other tabs** are told about saved changes, including erasures. A tab closes its database when another tab needs to migrate it, and its later writes fail without saving.
 
-**Release gate: a second IndexedDB layout must not be released until backup-before-migration is implemented and tested in the browser.** Phase 1B.3a adds that step and its tests, described below. The gate is met once they are merged. Until then the device database planned in [ADR 0014](0014-campaign-identity-and-catalog.md) may not be added either, not even at its first layout. Only campaign layout 1 is released, so nothing is migrated or backed up today. The [release checklist](../release-checklist.md) repeats this gate.
+**Release gate: a second IndexedDB layout must not be released until backup-before-migration is implemented and tested in the browser.** Phase 1B.3a added that step and its tests, described below. They are merged, so the device database in [ADR 0014](0014-campaign-identity-and-catalog.md) could be added at its first layout. A second layout of either database still needs its own tests, with the real migration. Only layout 1 of each is released, so nothing is migrated or backed up today. The [release checklist](../release-checklist.md) repeats this gate.
 
 ## Details settled in PR 4
 
@@ -144,6 +144,17 @@ Settled in Phase 1B.3a. The code is in `apps/client/src/platform/indexeddb/backu
 - The whole database is held in memory while it is backed up and compared, and needs room for a second copy. About 50 MB took 4 to 6 seconds in the three browsers on one Mac. Larger campaigns weren't measured.
 - "Verified" means that the browser returned the same rows. It can't prove that they reached the disk. The tests kill the browser, but sudden power loss isn't tested.
 - The browser lock needs HTTPS or localhost. Without it, nothing is migrated.
+
+## What backups cover today
+
+|                             | Implemented and tested                                         | Used by the app             |
+| --------------------------- | -------------------------------------------------------------- | --------------------------- |
+| Browser campaign database   | Backup, migration and restoring                                | No. No screen opens a store |
+| Desktop campaign database   | Backup and migration                                           | No                          |
+| Browser device database     | The same backup, connected in `device.ts`                      | No                          |
+| **Desktop device database** | **Nothing. An older or newer layout is refused and unchanged** | No                          |
+
+**Second layouts exist only in tests.** Those tests show that a failure leaves the original unchanged. They don't show that a future migration is right: it must be tested itself, on databases saved by the released layout.
 
 ## Archive contract
 
