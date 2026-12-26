@@ -5,10 +5,12 @@
 //! The webview calls a fixed set of commands and can't send SQL or paths.
 
 mod campaign;
+mod catalog;
 pub mod commands;
 mod device;
 mod faults;
 mod files;
+mod inspect;
 mod layout;
 #[cfg(feature = "storage-test")]
 pub mod testing;

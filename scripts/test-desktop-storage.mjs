@@ -67,8 +67,11 @@ async function run(folder, mode, limit = LIMIT, reportName = 'report.json') {
   return report;
 }
 
-/** Runs a mode, kills the app once its log has enough lines, and returns the log. */
-async function kill(folder, mode, lines, stopAt) {
+/**
+ * Runs a mode, kills the app once its log has enough lines, and returns the log. `during` can
+ * do something else just before the kill.
+ */
+async function kill(folder, mode, lines, stopAt, during) {
   const { child, ended } = start(folder, mode, stopAt);
   const log = () => {
     const path = join(folder, 'log.txt');
@@ -80,9 +83,12 @@ async function kill(folder, mode, lines, stopAt) {
     await wait(20);
   }
   const early = child.exitCode !== null;
+  let failure;
+  if (!early) await during?.().catch((error) => (failure = error));
   child.kill('SIGKILL');
   await ended;
   if (early || log().length < lines) throw new Error(`"${mode}" never got to the kill`);
+  if (failure) throw failure;
   return log();
 }
 
@@ -216,6 +222,43 @@ await check('killed while taking numbers: none is given out twice', async (folde
   // One more may have been saved without being logged in time.
   equal([last + 1, last + 2].includes(numbers[0]), true, `${numbers[0]} after ${last}`);
 });
+
+// --- The campaign catalog -----------------------------------------------------------------
+
+await check(
+  'three copies of the app create each campaign once, and every entry ends up right',
+  async (folder) => {
+    const reports = await Promise.all(
+      [1, 2, 3].map((copy) =>
+        run(folder, 'catalog-together', LIMIT, `report-${copy}.json`),
+      ),
+    );
+    const created = reports.flatMap((report) => report.created).sort((a, b) => a - b);
+    equal(created, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], 'created campaigns');
+    await run(folder, 'after-catalog-together');
+  },
+);
+
+const catalogStages = [
+  'creating, marked',
+  'creating, empty',
+  'creating, saved',
+  'renaming, marked',
+  'renaming, saved',
+  'rebuilding, marked',
+  'rebuilding, one done',
+];
+for (const stage of catalogStages) {
+  await check(
+    `killed while ${stage}: others wait, and a repair corrects it`,
+    async (folder) => {
+      await kill(folder, `catalog ${stage}`, 1, '', () =>
+        run(folder, `catalog-locked ${stage}`, LIMIT, 'locked.json'),
+      );
+      await run(folder, `after-catalog ${stage}`);
+    },
+  );
+}
 
 console.log(`${passes} passed, ${failures} failed.`);
 process.exitCode = failures > 0 ? 1 : 0;

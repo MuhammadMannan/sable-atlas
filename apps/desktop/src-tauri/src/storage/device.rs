@@ -4,6 +4,7 @@
 //! It lives in numbered folders. The current one is the highest number that has a completion
 //! marker. A copy without a marker was never finished, and is never used.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -23,6 +24,8 @@ const MARKER: &str = "complete";
 const SETUP_LOCK: &str = "setup.lock";
 /// Shared by every copy of the app while it has the database open.
 const LIFETIME_LOCK: &str = "lifetime.lock";
+/// Holds one lock file for each campaign that was ever changed here.
+const UPDATE_LOCKS: &str = "campaign-locks";
 const TABLES: [&str; 4] = ["installation", "catalog", "notes", "archived"];
 
 pub const WAIT_FOR_SETUP: Duration = Duration::from_secs(5);
@@ -30,9 +33,18 @@ const LOCK_RETRY: Duration = Duration::from_millis(20);
 
 pub struct Device {
     pub installation_id: String,
+    root: PathBuf,
+    /// The campaigns this copy of the app is changing. `catalog.rs` looks after them.
+    pub(super) updating: HashMap<u32, UpdateLock>,
+    pub(super) last_token: u32,
     // Dropped in this order: the database closes before the lock is released.
-    connection: Connection,
+    pub(super) connection: Connection,
     _lifetime: File,
+}
+
+pub(super) struct UpdateLock {
+    pub campaign_id: String,
+    _file: File,
 }
 
 pub struct Opened {
@@ -93,6 +105,9 @@ impl Device {
                 status: Status::Open,
                 device: Some(Self {
                     installation_id,
+                    root: root.to_owned(),
+                    updating: HashMap::new(),
+                    last_token: 0,
                     connection,
                     _lifetime: lifetime,
                 }),
@@ -113,6 +128,21 @@ impl Device {
             transaction.query_row("SELECT last_number FROM installation", [], |row| row.get(0))?;
         transaction.commit()?;
         Ok(number)
+    }
+
+    /// The update lock of one campaign, if nobody has it. The caller waits, not this.
+    pub(super) fn try_update_lock(&self, campaign_id: &str) -> Result<Option<UpdateLock>> {
+        if !is_uuid(campaign_id) {
+            return Err("The campaign ID isn't valid.".into());
+        }
+        let folder = self.root.join(UPDATE_LOCKS);
+        fs::create_dir_all(&folder)?;
+        let path = folder.join(format!("{campaign_id}.lock"));
+        let file = lock(&path, File::try_lock, Duration::ZERO)?;
+        Ok(file.map(|file| UpdateLock {
+            campaign_id: campaign_id.to_owned(),
+            _file: file,
+        }))
     }
 }
 

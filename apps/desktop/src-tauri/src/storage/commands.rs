@@ -8,7 +8,9 @@ use serde::Serialize;
 use tauri::State;
 
 use super::campaign::{Campaign, Cleanup, Loaded, Needed, OpenStatus, SaveStatus, Writes};
+use super::catalog::{Entry, NewEntry};
 use super::device::{self, Device};
+use super::inspect::{self, Found, Inspection};
 use super::layout::{DEVICE_LAYOUTS, LAYOUTS};
 
 type Result<T> = std::result::Result<T, String>;
@@ -91,8 +93,10 @@ impl DeviceStorage {
 
     pub(super) fn open(&self, root: &Path, layouts: &[&str], id: &str) -> Result<OpenedDevice> {
         let mut open = self.device();
-        // The page may have been reloaded without closing it.
-        let (status, created) = if open.is_some() {
+        // The page may have been reloaded without closing it. Whatever it was changing then
+        // has ended, and its marks are still in the catalog.
+        let (status, created) = if let Some(device) = open.as_mut() {
+            device.updating.clear();
             (device::Status::Open, false)
         } else {
             let opened = Device::open(root, layouts, id, device::WAIT_FOR_SETUP)
@@ -106,6 +110,15 @@ impl DeviceStorage {
             created,
         })
     }
+}
+
+fn with_device<T>(
+    storage: &DeviceStorage,
+    action: impl FnOnce(&mut Device) -> super::campaign::Result<T>,
+) -> Result<T> {
+    let mut open = storage.device();
+    let device = open.as_mut().ok_or("The device database isn't open.")?;
+    action(device).map_err(|error| error.to_string())
 }
 
 /// A campaign ID becomes a folder name, so only a lowercase UUID will do.
@@ -199,9 +212,58 @@ pub fn open_device(storage: State<DeviceStorage>, proposed_id: &str) -> Result<O
 
 #[tauri::command(async)]
 pub fn take_change_number(storage: State<DeviceStorage>) -> Result<i64> {
-    let mut open = storage.device();
-    let device = open.as_mut().ok_or("The device database isn't open.")?;
-    device.take_number().map_err(|error| error.to_string())
+    with_device(&storage, Device::take_number)
+}
+
+#[tauri::command(async)]
+pub fn catalog_entries(storage: State<DeviceStorage>) -> Result<Vec<Entry>> {
+    with_device(&storage, |device| device.entries())
+}
+
+#[tauri::command(async)]
+pub fn mark_catalog(storage: State<DeviceStorage>, campaigns: Vec<String>) -> Result<()> {
+    with_device(&storage, |device| device.mark_for_check(&campaigns))
+}
+
+/// Returns a token for the entry, or nothing if someone else is changing the campaign.
+#[tauri::command(async)]
+pub fn lock_entry(storage: State<DeviceStorage>, campaign: &str) -> Result<Option<u32>> {
+    with_device(&storage, |device| device.lock_entry(campaign))
+}
+
+#[tauri::command(async)]
+pub fn read_entry(storage: State<DeviceStorage>, token: u32) -> Result<Option<Entry>> {
+    with_device(&storage, |device| device.read_entry(token))
+}
+
+#[tauri::command(async)]
+pub fn save_entry(storage: State<DeviceStorage>, token: u32, entry: NewEntry) -> Result<()> {
+    with_device(&storage, |device| device.save_entry(token, &entry))
+}
+
+#[tauri::command(async)]
+pub fn remove_entry(storage: State<DeviceStorage>, token: u32) -> Result<()> {
+    with_device(&storage, |device| device.remove_entry(token))
+}
+
+#[tauri::command(async)]
+pub fn unlock_entry(storage: State<DeviceStorage>, token: u32) -> Result<()> {
+    with_device(&storage, |device| device.unlock_entry(token))
+}
+
+#[tauri::command(async)]
+pub fn find_campaigns(storage: State<Storage>) -> Result<Found> {
+    inspect::find(&storage.root).map_err(|error| error.to_string())
+}
+
+/// Looks at a campaign without opening it for use. Doesn't create, migrate or change one.
+#[tauri::command(async)]
+pub fn inspect_campaign(storage: State<Storage>, campaign: &str) -> Result<Inspection> {
+    if !is_uuid(campaign) {
+        return Err("The campaign ID isn't valid.".into());
+    }
+    inspect::inspect(&storage.root.join(campaign), campaign, LAYOUTS.len())
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]

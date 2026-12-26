@@ -277,3 +277,20 @@ fn an_invalid_id_creates_nothing() {
     assert!(Device::open(&folder.0, DEVICE_LAYOUTS, "me", NO_WAIT).is_err());
     assert!(!folder.0.exists());
 }
+
+#[test]
+fn update_locks_belong_to_one_campaign_and_end_with_the_device() {
+    let folder = Folder::used("update-locks");
+    let mut device = folder.open(SECOND).device.unwrap();
+    let mut other = folder.open(SECOND).device.unwrap();
+    let token = device.lock_entry(FIRST).unwrap().unwrap();
+    assert_eq!(device.lock_entry(FIRST).unwrap(), None, "in the same copy");
+    assert_eq!(other.lock_entry(FIRST).unwrap(), None, "in another copy");
+    assert!(other.lock_entry(SECOND).unwrap().is_some());
+    device.unlock_entry(token).unwrap();
+    assert!(device.read_entry(token).is_err(), "after unlocking");
+    assert!(other.lock_entry(FIRST).unwrap().is_some());
+    drop(other);
+    assert!(device.lock_entry(FIRST).unwrap().is_some());
+    assert!(device.lock_entry("../escape").is_err());
+}

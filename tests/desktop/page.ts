@@ -1,13 +1,25 @@
 import type { ChangeSet, DevicePort, StoredChange } from '@sable/core';
 import {
+  catalogTests,
   deviceTests,
   gatewayTests,
   storageTests,
+  type CatalogWorld,
   type TestDatabase,
 } from '@sable/core/testing';
 import { invoke } from '@tauri-apps/api/core';
 import { openSqliteDevice } from '../../apps/client/src/platform/sqlite/device';
+import { sqliteCampaigns } from '../../apps/client/src/platform/sqlite/finder';
 import { openSqliteStore } from '../../apps/client/src/platform/sqlite/store';
+import {
+  catalogStages,
+  changeCatalogAndStop,
+  expectLocked,
+  expectRepaired,
+  expectSharedCatalog,
+  shareCatalog,
+  type CatalogStage,
+} from '../storage/catalog';
 import { body, CAMPAIGN, edit, equal, rejects } from '../storage/helpers';
 
 /*
@@ -85,6 +97,19 @@ function newDevices(): (name: string) => Promise<DevicePort> {
   deviceSets += 1;
   const prefix = `test-${String(deviceSets)}`;
   return async (name) => (await openDevice(`${prefix}-${name}`)).device;
+}
+
+/** The app's own device database, or a separate one, with the app's campaigns. */
+async function openCatalogWorld(device?: string): Promise<CatalogWorld> {
+  return {
+    device: (await openDevice(device)).device,
+    campaigns: sqliteCampaigns,
+    newId: newFolder,
+    openStore: async (campaignId) => {
+      const store = await open(campaignId, [], campaignId);
+      return { store, close: () => store.close() };
+    },
+  };
 }
 
 async function takeNumbers(count: number) {
@@ -301,6 +326,13 @@ const modes: Record<string, () => Promise<unknown>> = {
     for (const test of deviceTests) {
       await run(`device: ${test.name}`, () => test.run(newDevices()));
     }
+    for (const [index, test] of catalogTests.entries()) {
+      await run(`catalog: ${test.name}`, async () => {
+        const world = await openCatalogWorld(`catalog-${String(index)}`);
+        await test.run(world);
+        await world.device.close();
+      });
+    }
     for (const [name, action] of Object.entries(scenarios)) {
       await run(`SQLite: ${name}`, action);
     }
@@ -314,6 +346,18 @@ const modes: Record<string, () => Promise<unknown>> = {
     // Every copy still has it open here, so they really share it.
     await invoke('test_wait_for_others', { copies: 6 });
     return result;
+  },
+
+  /** Several copies of the app do this at once. */
+  async 'catalog-together'() {
+    const world = await openCatalogWorld();
+    await invoke('test_wait_for_others', { copies: 3 });
+    return { created: await shareCatalog(world) };
+  },
+
+  async 'after-catalog-together'() {
+    await expectSharedCatalog(await openCatalogWorld());
+    return {};
   },
 
   /** Takes one number, and creates the database if there is none. */
@@ -377,6 +421,20 @@ const modes: Record<string, () => Promise<unknown>> = {
     return { body: text, next: next.status };
   },
 };
+
+for (const stage of Object.keys(catalogStages) as CatalogStage[]) {
+  modes[`catalog ${stage}`] = async () => {
+    await changeCatalogAndStop(await openCatalogWorld(), stage, () => log('stopped'));
+  };
+  modes[`catalog-locked ${stage}`] = async () => {
+    await expectLocked(await openCatalogWorld(), stage);
+    return {};
+  };
+  modes[`after-catalog ${stage}`] = async () => {
+    await expectRepaired(await openCatalogWorld(), stage);
+    return {};
+  };
+}
 
 async function main() {
   const mode = await invoke<string>('test_mode');

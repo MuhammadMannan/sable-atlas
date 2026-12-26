@@ -1,4 +1,5 @@
 import type { DevicePort } from '@sable/core';
+import { saveNew, type CatalogWorld } from '@sable/core/testing';
 import {
   backupName,
   restoreBackup,
@@ -8,6 +9,8 @@ import {
   deviceMigrations,
   openIndexedDbDevice,
 } from '../../apps/client/src/platform/indexeddb/device';
+import { indexedDbCampaigns } from '../../apps/client/src/platform/indexeddb/finder';
+import { openIndexedDbStore } from '../../apps/client/src/platform/indexeddb/store';
 import { beforeOpening, change, databases } from './backup';
 import { equal, rejects } from './helpers';
 import { dump, failOnPut, stopFailing } from './scenarios';
@@ -31,6 +34,27 @@ const status = async (options?: Options) => (await openIndexedDbDevice(options))
 
 export const openTestDevice = async (name: string): Promise<DevicePort> =>
   (await open({ prefix: `device-${name}` })).device;
+
+/** The app's own device database, with the campaigns of this browser. */
+export async function openCatalogWorld(): Promise<CatalogWorld> {
+  return {
+    device: (await open()).device,
+    campaigns: indexedDbCampaigns,
+    newId: () => crypto.randomUUID(),
+    openStore: async (campaignId) => {
+      const opened = await openIndexedDbStore(campaignId);
+      if (opened.status !== 'open') throw new Error(`could not open: ${opened.status}`);
+      const { store } = opened;
+      return {
+        store,
+        close: () => {
+          store.close();
+          return Promise.resolve();
+        },
+      };
+    },
+  };
+}
 
 /** A closed device that has given out two numbers. */
 async function prepare() {
@@ -266,6 +290,77 @@ export const deviceScenarios: Record<string, () => Promise<void>> = {
     await rejects(device.takeNumber(), 'taking a number that is never saved');
     stopFailing();
     equal(await device.takeNumber(), 1, 'the next number');
+  },
+
+  'looking at campaigns changes no database': async () => {
+    const [saved, newer, broken] = [1, 2, 3].map(() => crypto.randomUUID()) as [
+      string,
+      string,
+      string,
+    ];
+    const world = await openCatalogWorld();
+    const { store, close } = await world.openStore(saved);
+    await saveNew(store, saved, 'Saved');
+    // Layout 0 doesn't exist in IndexedDB, so an older one can't be tested before layout 2.
+    await create(`sable-campaign-${newer}`, 99);
+    await create(`sable-campaign-${broken}`);
+    // Neither is a campaign, although their names contain one.
+    await create(`copy of sable-campaign-${saved}`);
+    await create('main');
+    const names = await databases();
+    const all = () => Promise.all([`sable-campaign-${saved}`, FIRST].map(dump));
+    const before = await all();
+    for (const look of ['while it is open', 'after it is closed']) {
+      const looked = await Promise.all(
+        [saved, newer, broken, crypto.randomUUID()].map((id) =>
+          indexedDbCampaigns.inspect(id),
+        ),
+      );
+      equal(
+        looked.map(({ status }) => status),
+        ['found', 'newer-version', 'damaged', 'missing'],
+        look,
+      );
+      const { campaignIds } = await indexedDbCampaigns.find();
+      equal(campaignIds.sort(), [saved, newer, broken].sort(), `found ${look}`);
+      await close();
+    }
+    equal(await databases(), names, 'databases');
+    equal(await all(), before, 'their content');
+  },
+
+  'marking the catalog is all or nothing': async () => {
+    const { device } = await open();
+    const [first, second] = [crypto.randomUUID(), crypto.randomUUID()];
+    const entry = await device.lockEntry(first, 0);
+    await entry?.save({ state: 'ready' });
+    await entry?.release();
+    const before = await device.entries();
+    // The second write is the first unlisted campaign.
+    failOnPut(FIRST, 2, new Error('interrupted'));
+    await rejects(device.markForCheck([second]), 'marking');
+    stopFailing();
+    equal(await device.entries(), before, 'the entries');
+    await device.markForCheck([second]);
+    equal(
+      (await device.entries()).map(({ state }) => state),
+      ['check', 'check'],
+      'afterwards',
+    );
+  },
+
+  'closing the device frees its update locks': async () => {
+    const id = crypto.randomUUID();
+    const { device } = await open();
+    const { device: other } = await open();
+    await device.lockEntry(id, 0);
+    equal(await other.lockEntry(id, 50), undefined, 'while it is open');
+    await device.close();
+    const entry = await other.lockEntry(id, 0);
+    equal(entry !== undefined, true, 'once it is closed');
+    await entry?.release();
+    await rejects(device.lockEntry(id, 0), 'locking after closing');
+    equal((await other.lockEntry(id, 0)) !== undefined, true, 'the refused one kept it');
   },
 
   'does not touch campaign databases': async () => {

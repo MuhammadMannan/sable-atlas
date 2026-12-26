@@ -87,6 +87,15 @@ fn main() {
             campaigns::open_device,
             campaigns::take_change_number,
             campaigns::close_device,
+            campaigns::catalog_entries,
+            campaigns::mark_catalog,
+            campaigns::lock_entry,
+            campaigns::read_entry,
+            campaigns::save_entry,
+            campaigns::remove_entry,
+            campaigns::unlock_entry,
+            campaigns::find_campaigns,
+            campaigns::inspect_campaign,
             #[cfg(feature = "spike")]
             save_spike_report,
             #[cfg(feature = "storage-test")]

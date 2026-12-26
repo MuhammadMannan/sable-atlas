@@ -9,11 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use super::{faults, files};
 
-const DATABASE: &str = "campaign.db";
+pub(super) const DATABASE: &str = "campaign.db";
 const MIGRATION_COPY: &str = "migration.db";
 const BACKUPS: &str = "backups";
 const UNFINISHED_BACKUP: &str = "unfinished.db";
-const LOCK: &str = "campaign.lock";
+pub(super) const LOCK: &str = "campaign.lock";
 pub(super) const WAIT_FOR_OTHERS: Duration = Duration::from_secs(2);
 
 pub(super) type Error = Box<dyn std::error::Error + Send + Sync>;

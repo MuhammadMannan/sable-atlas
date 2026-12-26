@@ -1,5 +1,7 @@
-import type { DevicePort, OpenedDevice } from '@sable/core';
+import type { CatalogEntry, DevicePort, LockedEntry, OpenedDevice } from '@sable/core';
+import { lockEntry, markForCheck, readEntries } from './catalog';
 import { openDatabase, type ContentCheck, type Migration } from './database';
+import { takeLock, type Release } from './locks';
 import { completed, done, openExisting } from './requests';
 
 /*
@@ -64,7 +66,7 @@ export async function openIndexedDbDevice({
     if (!release) return { status: 'being-recovered' };
     try {
       const { database, installationId } = await openChecked(name);
-      const device = new IndexedDbDevice(installationId, database, release);
+      const device = new IndexedDbDevice(installationId, database, release, prefix);
       return { status: 'open', device, created: current === undefined };
     } catch (error) {
       await release();
@@ -79,10 +81,15 @@ export async function openIndexedDbDevice({
 }
 
 class IndexedDbDevice implements DevicePort {
+  /** Frees each update lock that is held. */
+  private readonly updating = new Set<Release>();
+  private closed = false;
+
   constructor(
     readonly installationId: string,
     private readonly database: IDBDatabase,
     private readonly release: Release,
+    private readonly prefix: string,
   ) {}
 
   async takeNumber(): Promise<number> {
@@ -100,8 +107,34 @@ class IndexedDbDevice implements DevicePort {
     return lastNumber;
   }
 
+  entries(): Promise<CatalogEntry[]> {
+    return readEntries(this.database);
+  }
+
+  markForCheck(campaignIds: string[]): Promise<void> {
+    return markForCheck(this.database, campaignIds);
+  }
+
+  async lockEntry(campaignId: string, waitMs: number): Promise<LockedEntry | undefined> {
+    const name = `${this.prefix} campaign ${campaignId}`;
+    const release = await takeLock(name, 'exclusive', waitMs);
+    if (!release) return undefined;
+    if (this.closed) {
+      await release();
+      throw new Error('The device database is closed.');
+    }
+    const free = async () => {
+      this.updating.delete(free);
+      await release();
+    };
+    this.updating.add(free);
+    return lockEntry(this.database, campaignId, free);
+  }
+
   async close(): Promise<void> {
+    this.closed = true;
     this.database.close();
+    await Promise.all([...this.updating].map((free) => free()));
     await this.release();
   }
 }
@@ -239,41 +272,4 @@ async function checkDevice(transaction: Parameters<ContentCheck>[0]): Promise<st
     throw new Damaged('The installation row is wrong.');
   }
   return id;
-}
-
-/** Resolves once the lock is really free, which can take a moment. */
-type Release = () => Promise<void>;
-
-/**
- * Takes a browser lock and returns how to release it, or nothing if another tab kept it too
- * long. The browser frees it when the tab closes or crashes.
- */
-function takeLock(
-  name: string,
-  mode: LockMode,
-  waitMs = 0,
-): Promise<Release | undefined> {
-  return new Promise((resolve, reject) => {
-    const options =
-      waitMs === 0
-        ? { mode, ifAvailable: true }
-        : { mode, signal: AbortSignal.timeout(waitMs) };
-    const ended = navigator.locks.request(name, options, (lock) => {
-      if (!lock) {
-        resolve(undefined);
-        return undefined;
-      }
-      return new Promise<void>((free) => {
-        resolve(async () => {
-          free();
-          await ended;
-        });
-      });
-    });
-    ended.catch((error: unknown) => {
-      if (error instanceof DOMException && error.name === 'TimeoutError') {
-        resolve(undefined);
-      } else reject(error instanceof Error ? error : new Error(String(error)));
-    });
-  });
 }
