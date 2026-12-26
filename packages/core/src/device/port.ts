@@ -9,7 +9,50 @@ export type DevicePort = {
    * before this resolves. For information only: changes are identified by their change ID.
    */
   takeNumber(): Promise<number>;
+
+  /** The whole catalog. Only `Catalog` knows how to keep it right. */
+  entries(): Promise<CatalogEntry[]>;
+  /**
+   * Marks every finished entry as `check` and adds one for each unlisted campaign, all in one
+   * step. This needs no lock: a mark only causes one more look at the campaign.
+   */
+  markForCheck(campaignIds: string[]): Promise<void>;
+  /**
+   * Takes a campaign's update lock, which no other tab or window can then have. Undefined if
+   * someone else keeps it longer than `waitMs`. It is freed if the tab or app dies.
+   */
+  lockEntry(campaignId: string, waitMs: number): Promise<LockedEntry | undefined>;
+
+  /** Also frees every lock taken through it. */
   close(): Promise<void>;
+};
+
+/** What the catalog copied from a campaign. The campaign itself is the truth. */
+export type CatalogDetails = {
+  name: string | null;
+  cover: string | null;
+  /** Says which versions these were copied from. Only compared, never read. */
+  revisions: string;
+};
+
+export type CatalogEntry = {
+  campaignId: string;
+  /**
+   * - `creating`: the campaign may not have been saved yet.
+   * - `check`: the details may be old, so the campaign must be read again.
+   */
+  state: 'creating' | 'check' | 'ready';
+  /** None until they were copied for the first time. */
+  details?: CatalogDetails;
+};
+
+/** One campaign's entry, for whoever holds its lock. Nothing else may write an entry. */
+export type LockedEntry = {
+  read(): Promise<CatalogEntry | undefined>;
+  /** Replaces the entry. It is saved before this resolves. */
+  save(entry: Omit<CatalogEntry, 'campaignId'>): Promise<void>;
+  remove(): Promise<void>;
+  release(): Promise<void>;
 };
 
 export type OpenedDevice =

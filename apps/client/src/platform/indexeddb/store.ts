@@ -27,7 +27,8 @@ import { abort, completed, done } from './requests';
 type OpenedStore =
   { status: 'open'; store: IndexedDbStore } | Exclude<OpenedDatabase, { status: 'open' }>;
 
-const databaseName = (campaignId: string) => `sable-campaign-${campaignId}`;
+export const CAMPAIGN_PREFIX = 'sable-campaign-';
+const databaseName = (campaignId: string) => `${CAMPAIGN_PREFIX}${campaignId}`;
 
 /** Opens a campaign's own database, creating it if it doesn't exist. */
 export async function openIndexedDbStore(

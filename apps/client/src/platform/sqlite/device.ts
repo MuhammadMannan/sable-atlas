@@ -1,4 +1,4 @@
-import type { DevicePort, OpenedDevice } from '@sable/core';
+import type { CatalogEntry, DevicePort, LockedEntry, OpenedDevice } from '@sable/core';
 import { invoke } from '@tauri-apps/api/core';
 
 // This matches the Rust type in apps/desktop/src-tauri/src/storage/commands.rs.
@@ -23,7 +23,35 @@ export async function openSqliteDevice({
   const device: DevicePort = {
     installationId,
     takeNumber: () => invoke<number>('take_change_number'),
+    entries: () => invoke<CatalogEntry[]>('catalog_entries'),
+    markForCheck: (campaigns) => invoke('mark_catalog', { campaigns }),
+    lockEntry,
     close: () => invoke('close_device'),
   };
   return { status, device, created };
+}
+
+const LOCK_RETRY_MS = 20;
+
+async function lockEntry(
+  campaign: string,
+  waitMs: number,
+): Promise<LockedEntry | undefined> {
+  const deadline = performance.now() + waitMs;
+  // Waits here and not in Rust, where it could keep others from finishing.
+  let token = await invoke<number | null>('lock_entry', { campaign });
+  while (token === null) {
+    if (performance.now() >= deadline) return undefined;
+    await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS));
+    token = await invoke<number | null>('lock_entry', { campaign });
+  }
+  // Rust refuses each of these once the lock is released.
+  return {
+    read: async () =>
+      (await invoke<CatalogEntry | null>('read_entry', { token })) ?? undefined,
+    save: ({ state, details }) =>
+      invoke('save_entry', { token, entry: { state, details } }),
+    remove: () => invoke('remove_entry', { token }),
+    release: () => invoke('unlock_entry', { token }),
+  };
 }

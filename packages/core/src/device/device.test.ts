@@ -1,33 +1,64 @@
-import { describe, it } from 'vitest';
-import type { DevicePort } from './port';
+import { describe, expect, it } from 'vitest';
+import type { StoredRecord } from '../storage/records';
+import { catalogTests } from './catalog-suite';
+import { detailsOf } from './inspection';
+import {
+  memoryDevice,
+  memoryWorld,
+  openMemoryDevice,
+  type MemoryDevice,
+} from './memory.testing';
 import { deviceTests } from './suite';
-
-/** The simplest thing that keeps the contract, to check the suite itself. */
-function memoryDevices() {
-  const devices = new Map<string, { id: string; last: number }>();
-  return (name: string): Promise<DevicePort> => {
-    const digits = String(devices.size).padStart(12, '0');
-    const id = `00000000-0000-4000-8000-${digits}`;
-    const saved = devices.get(name) ?? { id, last: 0 };
-    devices.set(name, saved);
-    let open = true;
-    return Promise.resolve({
-      installationId: saved.id,
-      takeNumber: () => {
-        if (!open) return Promise.reject(new Error('closed'));
-        saved.last += 1;
-        return Promise.resolve(saved.last);
-      },
-      close: () => {
-        open = false;
-        return Promise.resolve();
-      },
-    });
-  };
-}
 
 describe('The shared device tests, in memory', () => {
   it.each(deviceTests)('$name', async (test) => {
-    await test.run(memoryDevices());
+    const devices = new Map<string, MemoryDevice>();
+    await test.run((name) => {
+      const saved = devices.get(name) ?? memoryDevice(devices.size);
+      devices.set(name, saved);
+      return Promise.resolve(openMemoryDevice(saved));
+    });
+  });
+});
+
+describe('The shared catalog tests, in memory', () => {
+  it.each(catalogTests)('$name', async (test) => {
+    await test.run(memoryWorld());
+  });
+});
+
+describe('The details of a campaign', () => {
+  const record = (part?: object): StoredRecord => ({
+    header: {
+      id: 'c',
+      campaignId: 'c',
+      type: 'campaign',
+      schemaVersion: 1,
+      status: 'published',
+      createdBy: 'dm',
+      revision: 'h1',
+    },
+    parts: part
+      ? [{ recordId: 'c', key: 'profile', revision: 'p1', ...part } as never]
+      : [],
+    conflicts: [],
+  });
+  const none = { name: null, cover: null };
+
+  it.each([
+    ['no profile', undefined],
+    ['an erased profile', { erased: true }],
+    ['a deleted profile', { data: { name: 'Gone' }, deletedAt: 'x', restorable: [] }],
+    ['no content', { data: null }],
+    ['content of the wrong kind', { data: { name: 5, cover: ['x'] } }],
+  ])('have no name with %s', (_what, part) => {
+    expect(detailsOf(record(part))).toMatchObject(none);
+  });
+
+  it('change with every revision', () => {
+    const before = detailsOf(record({ data: { name: 'A' } }));
+    const after = detailsOf(record({ data: { name: 'A' }, revision: 'p2' }));
+    expect(before).toMatchObject({ name: 'A', cover: null });
+    expect(after.revisions).not.toBe(before.revisions);
   });
 });

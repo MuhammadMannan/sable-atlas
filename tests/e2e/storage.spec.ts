@@ -1,7 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { deviceTests, gatewayTests, storageTests } from '@sable/core/testing';
+import {
+  catalogTests,
+  deviceTests,
+  gatewayTests,
+  storageTests,
+} from '@sable/core/testing';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { backupScenarios, type Stage } from '../storage/backup';
+import { catalogStages, type CatalogStage } from '../storage/catalog';
 import { deviceScenarios, type CreationStage } from '../storage/device';
 import type { StoragePage } from '../storage/page';
 import { scenarios } from '../storage/scenarios';
@@ -18,10 +24,35 @@ async function openPage(page: Page): Promise<Page> {
   return page;
 }
 
+/** Starts a catalog change that never ends, and resolves once it is at the stage. */
+async function stopAt(page: Page, stage: CatalogStage): Promise<void> {
+  const stopped = page.waitForEvent('console', (message) => message.text() === 'here');
+  const changing = page
+    .evaluate(
+      (item) =>
+        window.storagePage.changeCatalogAndStop(item, () => {
+          console.log('here');
+        }),
+      stage,
+    )
+    .then(
+      () => {
+        throw new Error('it ended without stopping');
+      },
+      // The tab or browser was closed, or it failed before the stage.
+      (error: unknown) => {
+        if (!page.isClosed()) throw error;
+      },
+    );
+  await Promise.race([stopped, changing]);
+  changing.catch(() => undefined);
+}
+
 const sharedSuites = {
   'IndexedDB passes the shared storage suite': storageTests,
   'The permission gateway over IndexedDB': gatewayTests,
   'The device database over IndexedDB': deviceTests,
+  'The campaign catalog over IndexedDB': catalogTests,
 };
 
 for (const [title, tests] of Object.entries(sharedSuites)) {
@@ -72,6 +103,44 @@ test.describe('The device database in the browser', () => {
     await other.close();
     await expect.poll(canRecover).toBe(true);
   });
+});
+
+test.describe('The campaign catalog in several tabs', () => {
+  test('each campaign is created once, and every entry ends up right', async ({
+    context,
+  }) => {
+    const tabs = await Promise.all(
+      [1, 2, 3].map(async () => openPage(await context.newPage())),
+    );
+    const created = await Promise.all(
+      tabs.map((tab) => tab.evaluate(() => window.storagePage.shareCatalog())),
+    );
+    const numbers = created.flat().sort((a, b) => a - b);
+    expect(numbers).toEqual(Array.from({ length: 10 }, (_, index) => index));
+    await tabs[0]?.evaluate(() => window.storagePage.expectSharedCatalog());
+  });
+
+  for (const stage of Object.keys(catalogStages) as CatalogStage[]) {
+    test(`closing a tab while ${stage} lets another repair it`, async ({
+      page,
+      context,
+    }) => {
+      const other = await openPage(await context.newPage());
+      await stopAt(other, stage);
+      await openPage(page);
+      await page.evaluate((item) => window.storagePage.expectLocked(item), stage);
+      await other.close();
+      await expect
+        .poll(() =>
+          page.evaluate(async () => {
+            const { held = [] } = await navigator.locks.query();
+            return held.filter(({ name }) => name?.includes(' campaign ')).length;
+          }),
+        )
+        .toBe(0);
+      await page.evaluate((item) => window.storagePage.expectRepaired(item), stage);
+    });
+  }
 });
 
 test.describe('IndexedDB', () => {
@@ -247,6 +316,16 @@ test.describe('IndexedDB after restarting the browser', () => {
       else expect(result.installationId).toBe(id);
       const again = await reopened.evaluate(() => window.storagePage.takeNumbers(1));
       expect(again).toEqual({ ...result, created: false, numbers: [2] });
+    });
+  }
+
+  for (const stage of Object.keys(catalogStages) as CatalogStage[]) {
+    restartTest(`a killed browser: ${stage} is repaired`, async ({ start }) => {
+      const { page, kill } = await start();
+      await stopAt(page, stage);
+      kill();
+      const { page: reopened } = await start();
+      await reopened.evaluate((item) => window.storagePage.expectRepaired(item), stage);
     });
   }
 

@@ -1,0 +1,85 @@
+import type { CatalogEntry, LockedEntry } from '@sable/core';
+import type { Release } from './locks';
+import { abort, completed, done } from './requests';
+
+/*
+ * The campaign catalog in the device database (ADR 0014). The rules for keeping it right are
+ * in `Catalog` in `@sable/core`.
+ */
+
+/** Runs one transaction, all or nothing. What it wrote is saved once this resolves. */
+async function write(
+  database: IDBDatabase,
+  action: (catalog: IDBObjectStore) => void | Promise<void>,
+): Promise<void> {
+  const transaction = database.transaction('catalog', 'readwrite', {
+    durability: 'strict',
+  });
+  const end = completed(transaction);
+  try {
+    await action(transaction.objectStore('catalog'));
+  } catch (error) {
+    // Otherwise what it wrote before it failed would still be saved.
+    abort(transaction);
+    await end.catch(() => undefined);
+    throw error;
+  }
+  await end;
+}
+
+export async function readEntries(database: IDBDatabase): Promise<CatalogEntry[]> {
+  const catalog = database.transaction('catalog').objectStore('catalog');
+  return (await done(catalog.getAll())) as CatalogEntry[];
+}
+
+export function markForCheck(
+  database: IDBDatabase,
+  campaignIds: string[],
+): Promise<void> {
+  return write(database, async (catalog) => {
+    const entries = (await done(catalog.getAll())) as CatalogEntry[];
+    for (const entry of entries) {
+      if (entry.state === 'ready') catalog.put({ ...entry, state: 'check' });
+    }
+    const listed = new Set(entries.map(({ campaignId }) => campaignId));
+    for (const campaignId of campaignIds) {
+      if (!listed.has(campaignId)) catalog.put({ campaignId, state: 'check' });
+    }
+  });
+}
+
+/** `release` frees the lock that the caller took. */
+export function lockEntry(
+  database: IDBDatabase,
+  campaignId: string,
+  release: Release,
+): LockedEntry {
+  let held = true;
+  const checkLock = () => {
+    if (!held) throw new Error("The campaign's update lock isn't held.");
+  };
+  return {
+    async read() {
+      checkLock();
+      const catalog = database.transaction('catalog').objectStore('catalog');
+      return (await done(catalog.get(campaignId))) as CatalogEntry | undefined;
+    },
+    async save({ state, details }) {
+      checkLock();
+      const entry: CatalogEntry = { campaignId, state, ...(details && { details }) };
+      await write(database, (catalog) => {
+        catalog.put(entry);
+      });
+    },
+    async remove() {
+      checkLock();
+      await write(database, (catalog) => {
+        catalog.delete(campaignId);
+      });
+    },
+    async release() {
+      held = false;
+      await release();
+    },
+  };
+}
