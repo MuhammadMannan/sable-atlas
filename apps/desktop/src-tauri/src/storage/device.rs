@@ -16,14 +16,15 @@ use serde::Serialize;
 
 use super::campaign::{Result, WAIT_FOR_OTHERS, configure, is_corrupt, layout_version};
 use super::commands::is_uuid;
+use super::contents::Contents;
 use super::{faults, files};
 
-const DATABASE: &str = "device.db";
+pub(super) const DATABASE: &str = "device.db";
 const MARKER: &str = "complete";
 /// Held while finding, creating or opening the database.
-const SETUP_LOCK: &str = "setup.lock";
-/// Shared by every copy of the app while it has the database open.
-const LIFETIME_LOCK: &str = "lifetime.lock";
+pub(super) const SETUP_LOCK: &str = "setup.lock";
+/// Shared by every copy of the app while it has the database open. Recovery takes it alone.
+pub(super) const LIFETIME_LOCK: &str = "lifetime.lock";
 /// Holds one lock file for each campaign that was ever changed here.
 const UPDATE_LOCKS: &str = "campaign-locks";
 const TABLES: [&str; 4] = ["installation", "catalog", "notes", "archived"];
@@ -148,7 +149,7 @@ impl Device {
 
 /// Locks a file, which is empty and never deleted. None if someone else kept it too long. The
 /// system frees it when the file is dropped or the app dies. A disk without locks is an error.
-fn lock(
+pub(super) fn lock(
     path: &Path,
     try_lock: fn(&File) -> std::result::Result<(), TryLockError>,
     wait: Duration,
@@ -169,13 +170,13 @@ fn lock(
     }
 }
 
-fn copy_folder(root: &Path, number: u32) -> PathBuf {
+pub(super) fn copy_folder(root: &Path, number: u32) -> PathBuf {
     root.join(format!("device-{number}"))
 }
 
 /// The current copy, and the highest number of any copy. If anything can't be read, this fails
 /// instead of guessing, so an existing copy is never overlooked.
-fn find_copies(root: &Path) -> Result<(Option<u32>, u32)> {
+pub(super) fn find_copies(root: &Path) -> Result<(Option<u32>, u32)> {
     let (mut current, mut highest) = (None, 0);
     for entry in fs::read_dir(root)? {
         let name = entry?.file_name();
@@ -192,12 +193,31 @@ fn find_copies(root: &Path) -> Result<(Option<u32>, u32)> {
     Ok((current, highest))
 }
 
-/// Builds a copy and makes it the current one. The marker comes last, once everything else has
-/// been checked and synced, so stopping anywhere leaves a finished copy or an unused one.
+/// Creates the first copy. The marker comes last, once everything else has been checked and
+/// synced, so stopping anywhere leaves a finished copy or an unused one.
 fn create(root: &Path, number: u32, layouts: &[&str], installation_id: &str) -> Result<u32> {
     let folder = copy_folder(root, number);
     fs::create_dir(&folder)?;
     faults::reached("device-folder");
+    build(
+        root,
+        &folder,
+        layouts,
+        installation_id,
+        &Contents::default(),
+    )?;
+    mark(&folder)?;
+    Ok(number)
+}
+
+/// Builds a database in a copy's folder, closes it, and checks what was really saved.
+pub(super) fn build(
+    root: &Path,
+    folder: &Path,
+    layouts: &[&str],
+    installation_id: &str,
+    contents: &Contents,
+) -> Result<()> {
     let path = folder.join(DATABASE);
     let mut connection = Connection::open(&path)?;
     connection.busy_timeout(WAIT_FOR_OTHERS)?;
@@ -210,6 +230,7 @@ fn create(root: &Path, number: u32, layouts: &[&str], installation_id: &str) -> 
         "INSERT INTO installation VALUES (1, ?1, 0)",
         [installation_id],
     )?;
+    contents.insert(&transaction)?;
     transaction.pragma_update(None, "user_version", i64::try_from(layouts.len())?)?;
     faults::reached("device-uncommitted");
     transaction.commit()?;
@@ -220,36 +241,42 @@ fn create(root: &Path, number: u32, layouts: &[&str], installation_id: &str) -> 
         return Err("The new device database is still in use.".into());
     }
 
-    match open_checked(&folder, layouts.len())? {
-        Checked::Fine(connection, saved) if saved == installation_id => {
+    match open_checked(folder, layouts.len())? {
+        Checked::Fine(connection, saved)
+            if saved == installation_id && contents.is_saved_in(&connection) =>
+        {
             connection.close().map_err(|(_, error)| error)?;
         }
         _ => return Err("The new device database couldn't be verified.".into()),
     }
     files::sync(&path)?;
-    for parent in [Some(folder.as_path()), Some(root), root.parent()] {
+    for parent in [Some(folder), Some(root), root.parent()] {
         parent.map_or(Ok(()), files::sync_folder)?;
     }
     faults::reached("device-verified");
+    Ok(())
+}
 
+/// Makes a built copy the current one.
+pub(super) fn mark(folder: &Path) -> Result<()> {
     let marker = folder.join(MARKER);
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&marker)?
         .sync_all()?;
-    files::sync_folder(&folder)?;
+    files::sync_folder(folder)?;
     faults::reached("device-marked");
-    Ok(number)
+    Ok(())
 }
 
-enum Checked {
+pub(super) enum Checked {
     Fine(Connection, String),
     Refused(Status),
 }
 
 /// Opens a copy that must exist, and checks it before anything can write to it.
-fn open_checked(folder: &Path, layouts: usize) -> Result<Checked> {
+pub(super) fn open_checked(folder: &Path, layouts: usize) -> Result<Checked> {
     let path = folder.join(DATABASE);
     if !path.try_exists()? {
         return Ok(Checked::Refused(Status::Damaged));
@@ -305,4 +332,4 @@ fn inspect(connection: &Connection, layouts: usize) -> Result<std::result::Resul
 
 #[cfg(test)]
 #[path = "device_tests.rs"]
-mod tests;
+pub(super) mod tests;

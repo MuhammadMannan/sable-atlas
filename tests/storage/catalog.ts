@@ -9,7 +9,7 @@ import { equal } from './helpers';
  */
 
 /** Finds the campaign again after a restart. Desktop folders must be UUIDs. */
-const campaign = (number: number) =>
+export const campaign = (number: number) =>
   `00000000-0000-4000-9000-${String(number).padStart(12, '0')}`;
 const CAMPAIGN = campaign(0);
 const REBUILT = [campaign(0), campaign(1), campaign(2)];
@@ -176,7 +176,11 @@ export async function expectSharedCatalog(world: CatalogWorld): Promise<void> {
   }
 }
 
-async function create(world: CatalogWorld, id: string, name: string): Promise<TestStore> {
+export async function create(
+  world: CatalogWorld,
+  id: string,
+  name: string,
+): Promise<TestStore> {
   let opened: TestStore | undefined;
   await catalogOf(world).create(id, async () => {
     opened = await world.openStore(id);

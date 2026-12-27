@@ -12,6 +12,13 @@ import {
   stateAfterStop,
 } from './backup';
 import {
+  expectRecovery,
+  prepareDamagedDevice,
+  recoverDeviceAndStop,
+  recoveryScenarios,
+  tryRecovery,
+} from './browser-recovery';
+import {
   changeCatalogAndStop,
   expectLocked,
   expectRepaired,
@@ -40,6 +47,10 @@ const page = {
   createDeviceAndStop,
   holdDevice,
   takeNumbers,
+  expectRecovery,
+  prepareDamagedDevice,
+  recoverDeviceAndStop,
+  tryRecovery,
   changeCatalogAndStop: async (stage: CatalogStage, stopped: () => void) =>
     changeCatalogAndStop(await openCatalogWorld(), stage, stopped),
   expectLocked: async (stage: CatalogStage) =>
@@ -58,7 +69,11 @@ const page = {
     await deviceTest.run(openTestDevice);
   },
   async runScenario(name: string): Promise<void> {
-    const scenario = scenarios[name] ?? backupScenarios[name] ?? deviceScenarios[name];
+    const scenario =
+      scenarios[name] ??
+      backupScenarios[name] ??
+      deviceScenarios[name] ??
+      recoveryScenarios[name];
     if (!scenario) throw new Error(`no scenario is called ${name}`);
     await scenario();
   },

@@ -7,6 +7,7 @@ import {
 } from '@sable/core/testing';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { backupScenarios, type Stage } from '../storage/backup';
+import { recoveryScenarios, type RecoveryStage } from '../storage/browser-recovery';
 import { catalogStages, type CatalogStage } from '../storage/catalog';
 import { deviceScenarios, type CreationStage } from '../storage/device';
 import type { StoragePage } from '../storage/page';
@@ -24,26 +25,40 @@ async function openPage(page: Page): Promise<Page> {
   return page;
 }
 
-/** Starts a catalog change that never ends, and resolves once it is at the stage. */
-async function stopAt(page: Page, stage: CatalogStage): Promise<void> {
-  const stopped = page.waitForEvent('console', (message) => message.text() === 'here');
-  const changing = page
-    .evaluate(
+const stopAt = (page: Page, stage: CatalogStage) =>
+  stopWhen(page, () =>
+    page.evaluate(
       (item) =>
         window.storagePage.changeCatalogAndStop(item, () => {
           console.log('here');
         }),
       stage,
-    )
-    .then(
-      () => {
-        throw new Error('it ended without stopping');
-      },
-      // The tab or browser was closed, or it failed before the stage.
-      (error: unknown) => {
-        if (!page.isClosed()) throw error;
-      },
-    );
+    ),
+  );
+
+const stopRecoveryAt = (page: Page, stage: RecoveryStage) =>
+  stopWhen(page, () =>
+    page.evaluate(
+      (item) =>
+        window.storagePage.recoverDeviceAndStop(item, () => {
+          console.log('here');
+        }),
+      stage,
+    ),
+  );
+
+/** Starts something that never ends, and resolves once it says that it is at its stage. */
+async function stopWhen(page: Page, start: () => Promise<void>): Promise<void> {
+  const stopped = page.waitForEvent('console', (message) => message.text() === 'here');
+  const changing = start().then(
+    () => {
+      throw new Error('it ended without stopping');
+    },
+    // The tab or browser was closed, or it failed before the stage.
+    (error: unknown) => {
+      if (!page.isClosed()) throw error;
+    },
+  );
   await Promise.race([stopped, changing]);
   changing.catch(() => undefined);
 }
@@ -102,6 +117,42 @@ test.describe('The device database in the browser', () => {
     expect(await canRecover()).toBe(false);
     await other.close();
     await expect.poll(canRecover).toBe(true);
+  });
+});
+
+test.describe('Recovering the device database in the browser', () => {
+  for (const name of Object.keys(recoveryScenarios)) {
+    test(name, async ({ page }) => {
+      await openPage(page);
+      await page.evaluate((item) => window.storagePage.runScenario(item), name);
+    });
+  }
+
+  test('one tab recovers only while no other uses or recovers it', async ({
+    page,
+    context,
+  }) => {
+    await openPage(page);
+    const recovering = () => page.evaluate(() => window.storagePage.tryRecovery(100));
+    const using = await openPage(await context.newPage());
+    await using.evaluate(() => window.storagePage.holdDevice());
+    expect(await recovering()).toBe('in-use');
+    await using.close();
+    await expect.poll(recovering).toBe('not-damaged');
+
+    const { previous, before } = await page.evaluate(() =>
+      window.storagePage.prepareDamagedDevice(),
+    );
+    const other = await openPage(await context.newPage());
+    await stopRecoveryAt(other, 'before building');
+    expect(await recovering()).toBe('busy');
+    await other.close();
+    await expect.poll(recovering).toBe('ready');
+    const after = await page.evaluate(
+      (id) => window.storagePage.expectRecovery(id, false),
+      previous,
+    );
+    expect(after).toBe(before);
   });
 });
 
@@ -316,6 +367,29 @@ test.describe('IndexedDB after restarting the browser', () => {
       else expect(result.installationId).toBe(id);
       const again = await reopened.evaluate(() => window.storagePage.takeNumbers(1));
       expect(again).toEqual({ ...result, created: false, numbers: [2] });
+    });
+  }
+
+  const recovery: Record<RecoveryStage, boolean> = {
+    'before building': false,
+    'before saving the ID': false,
+    'before the marker': false,
+    'after the marker': true,
+  };
+  for (const [stage, finished] of Object.entries(recovery)) {
+    restartTest(`a killed browser: recovering, ${stage}`, async ({ start }) => {
+      const { page, kill } = await start();
+      const { previous, before } = await page.evaluate(() =>
+        window.storagePage.prepareDamagedDevice(),
+      );
+      await stopRecoveryAt(page, stage as RecoveryStage);
+      kill();
+      const { page: reopened } = await start();
+      const after = await reopened.evaluate(
+        ([id, isFinished]) => window.storagePage.expectRecovery(id, isFinished),
+        [previous, finished] as const,
+      );
+      expect(after).toBe(before);
     });
   }
 

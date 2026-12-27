@@ -1,5 +1,5 @@
 import type { DevicePort } from '@sable/core';
-import { saveNew, type CatalogWorld } from '@sable/core/testing';
+import { saveNew, type CatalogWorld, type TestStore } from '@sable/core/testing';
 import {
   backupName,
   restoreBackup,
@@ -18,13 +18,13 @@ import { dump, failOnPut, stopFailing } from './scenarios';
 const FIRST = 'sable-device-1';
 const MARKER = 'sable-device-1-complete';
 /** Exists only in these tests. */
-const extra: Migration = (database) => {
+export const extra: Migration = (database) => {
   database.createObjectStore('extra');
 };
 
 type Options = Parameters<typeof openIndexedDbDevice>[0];
 
-async function open(options?: Options) {
+export async function open(options?: Options) {
   const opened = await openIndexedDbDevice(options);
   if (opened.status !== 'open') throw new Error(`could not open: ${opened.status}`);
   return opened;
@@ -41,17 +41,19 @@ export async function openCatalogWorld(): Promise<CatalogWorld> {
     device: (await open()).device,
     campaigns: indexedDbCampaigns,
     newId: () => crypto.randomUUID(),
-    openStore: async (campaignId) => {
-      const opened = await openIndexedDbStore(campaignId);
-      if (opened.status !== 'open') throw new Error(`could not open: ${opened.status}`);
-      const { store } = opened;
-      return {
-        store,
-        close: () => {
-          store.close();
-          return Promise.resolve();
-        },
-      };
+    openStore: openCampaign,
+  };
+}
+
+export async function openCampaign(campaignId: string): Promise<TestStore> {
+  const opened = await openIndexedDbStore(campaignId);
+  if (opened.status !== 'open') throw new Error(`could not open: ${opened.status}`);
+  const { store } = opened;
+  return {
+    store,
+    close: () => {
+      store.close();
+      return Promise.resolve();
     },
   };
 }
@@ -65,7 +67,7 @@ async function prepare() {
   return { id: device.installationId, before: await dump(FIRST) };
 }
 
-function remove(name: string): Promise<void> {
+export function remove(name: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.deleteDatabase(name);
     request.onsuccess = () => {
@@ -77,7 +79,7 @@ function remove(name: string): Promise<void> {
   });
 }
 
-function create(name: string, version = 1): Promise<void> {
+export function create(name: string, version = 1): Promise<void> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(name, version);
     request.onsuccess = () => {
@@ -91,7 +93,7 @@ function create(name: string, version = 1): Promise<void> {
 }
 
 /** Holds a lock while an action runs. */
-const holding = (name: string, mode: LockMode, action: () => Promise<void>) =>
+export const holding = (name: string, mode: LockMode, action: () => Promise<void>) =>
   navigator.locks.request(name, { mode }, action);
 
 export const deviceScenarios: Record<string, () => Promise<void>> = {
@@ -395,8 +397,19 @@ export async function createDeviceAndStop(
   stage: CreationStage,
   stopped: (id: string) => void,
 ): Promise<void> {
+  stopBuilding(FIRST, stage, stopped);
+  await open();
+}
+
+/** Makes building a database stop for good, wherever that happens. */
+export function stopBuilding(
+  name: string,
+  stage: CreationStage,
+  stopped: (id: string) => void,
+): void {
+  const marker = `${name}-complete`;
   const savedId = async () => {
-    const { installation } = JSON.parse(await dump(FIRST)) as {
+    const { installation } = JSON.parse(await dump(name)) as {
       installation: { values: { id: string }[] };
     };
     return installation.values[0]?.id ?? 'none';
@@ -405,11 +418,11 @@ export async function createDeviceAndStop(
     stopped(await savedId());
     await new Promise(() => undefined);
   };
-  if (stage === 'before the marker') beforeOpening(MARKER, 1, stop);
+  if (stage === 'before the marker') beforeOpening(marker, 1, stop);
   // The next thing to open the database after the marker exists is the final check.
   if (stage === 'after the marker') {
-    const undo = beforeOpening(FIRST, undefined, async () => {
-      if (!(await databases()).includes(MARKER)) return;
+    const undo = beforeOpening(name, undefined, async () => {
+      if (!(await databases()).includes(marker)) return;
       undo();
       await stop();
     });
@@ -433,5 +446,4 @@ export async function createDeviceAndStop(
       },
     );
   }
-  await open();
 }

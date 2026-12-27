@@ -3,7 +3,14 @@
 //   npm run build:storage-test -w @sable/desktop
 // Usage: node scripts/test-desktop-storage.mjs [path to the app]
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clearTimeout, setTimeout } from 'node:timers';
@@ -259,6 +266,124 @@ for (const stage of catalogStages) {
     },
   );
 }
+
+// --- Recovering a damaged device database --------------------------------------------------
+
+/** Every file of the damaged database, except what SQLite rebuilds just by reading it. */
+const damagedFiles = (folder) => {
+  const damaged = join(folder, 'device', 'device-1');
+  return readdirSync(damaged)
+    .sort()
+    .map((name) => [name, readFileSync(join(damaged, name)).toString('base64')])
+    .filter(
+      ([name, content]) => !name.endsWith('-shm') && !(name.endsWith('-wal') && !content),
+    );
+};
+
+const recovered = (number) => [
+  ['device-1', true],
+  ...Array.from({ length: number - 2 }, (_, index) => [`device-${index + 2}`, false]),
+  [`device-${number}`, true],
+];
+
+await check(
+  'recovery keeps the damaged database and makes a new one current',
+  async (folder) => {
+    const { id: previous } = await run(folder, 'damage');
+    const before = damagedFiles(folder);
+    const { id } = await run(folder, 'recover');
+    equal(id === previous, false, 'the old ID was used again');
+    equal(await run(folder, 'after-recovery'), { id }, 'the next start');
+    equal(damagedFiles(folder), before, 'the damaged files');
+    equal(copiesIn(folder), recovered(2), 'databases');
+  },
+);
+
+const whileRecovering = { using: 'busy', recovering: 'busy' };
+const recovering = [
+  ...['recovery-folder', 'recovery-copied', 'recovery-read'],
+  'campaigns',
+  ...['device-uncommitted', 'device-committed', 'device-verified', 'device-marked'],
+];
+for (const point of recovering) {
+  await check(
+    `killed while recovering, at ${point}: nothing is lost, and it can be repeated`,
+    async (folder) => {
+      const { id: previous } = await run(folder, 'damage');
+      const before = damagedFiles(folder);
+      const [mode, stopAt] =
+        point === 'campaigns' ? ['recover-until-campaigns', ''] : ['recover', point];
+      // `damage` logs nothing, so the first line is the stop.
+      await kill(folder, mode, 1, stopAt, async () => {
+        if (point !== 'campaigns' && point !== 'device-verified') return;
+        const other = await run(folder, 'use-and-recover', LIMIT, 'other.json');
+        equal(other, whileRecovering, 'another copy of the app meanwhile');
+      });
+      equal(damagedFiles(folder), before, 'the damaged files after the kill');
+      if (point === 'device-marked') {
+        equal(copiesIn(folder), recovered(2), 'databases');
+      } else {
+        await run(folder, 'expect-damaged');
+        await run(folder, 'recover');
+        equal(copiesIn(folder), recovered(3), 'databases');
+      }
+      const { id } = await run(folder, 'after-recovery');
+      equal(id === previous, false, 'the old ID was used again');
+      equal(damagedFiles(folder), before, 'the damaged files in the end');
+    },
+  );
+}
+
+await check('recovery never runs while another copy has it open', async (folder) => {
+  await kill(folder, 'hold-device', 1, '', async () => {
+    const other = await run(folder, 'use-and-recover', LIMIT, 'other.json');
+    equal(other, { using: 'open', recovering: 'in-use' }, 'meanwhile');
+  });
+  equal(copiesIn(folder), [['device-1', true]], 'databases');
+  const { status } = await run(folder, 'recover-any');
+  equal(status, 'not-damaged', 'afterwards');
+});
+
+await check('three copies recovering together do it once', async (folder) => {
+  await run(folder, 'damage');
+  const reports = await Promise.all(
+    [1, 2, 3].map((copy) =>
+      run(folder, 'recover-together', LIMIT, `report-${copy}.json`),
+    ),
+  );
+  const statuses = reports.map(({ status }) => status).sort();
+  equal(statuses, ['not-damaged', 'not-damaged', 'recovered'], 'results');
+  equal(copiesIn(folder), recovered(2), 'databases');
+  await run(folder, 'after-recovery');
+});
+
+await check('an abandoned recovery ends when the page starts again', async (folder) => {
+  await run(folder, 'damage');
+  const { id } = await run(folder, 'recover-abandoned');
+  equal(await run(folder, 'after-recovery'), { id }, 'the next start');
+});
+
+await check(
+  'an unreadable file is kept, and everything lost is reported',
+  async (folder) => {
+    await run(folder, 'damage');
+    const path = join(folder, 'device', 'device-1', 'device.db');
+    writeFileSync(path, 'not a database'.repeat(1000));
+    const before = damagedFiles(folder);
+    const { status, report } = await run(folder, 'recover-any');
+    equal(status, 'recovered', 'the result');
+    const nothing = { kept: 0, unreadable: 0, complete: false };
+    const { catalog, notes, archived, campaigns } = report;
+    equal([catalog, notes, archived], [nothing, nothing, nothing], 'the tables');
+    equal(
+      campaigns.map((campaign) => campaign.status),
+      ['found', 'found'],
+      'the campaigns',
+    );
+    equal(damagedFiles(folder), before, 'the damaged files');
+    equal((await run(folder, 'device')).created, false, 'the next start');
+  },
+);
 
 console.log(`${passes} passed, ${failures} failed.`);
 process.exitCode = failures > 0 ? 1 : 0;
