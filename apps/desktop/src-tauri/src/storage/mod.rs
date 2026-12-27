@@ -7,10 +7,12 @@
 mod campaign;
 mod catalog;
 pub mod commands;
+mod contents;
 mod device;
 mod faults;
 mod files;
 mod inspect;
 mod layout;
+mod recovery;
 #[cfg(feature = "storage-test")]
 pub mod testing;

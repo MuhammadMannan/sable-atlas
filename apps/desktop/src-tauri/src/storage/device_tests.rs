@@ -3,14 +3,14 @@
 use super::*;
 use crate::storage::layout::DEVICE_LAYOUTS;
 
-const FIRST: &str = "0b9d6f0e-3c1a-4e52-9f7b-2d8c5a1e4f60";
-const SECOND: &str = "1c9d6f0e-3c1a-4e52-9f7b-2d8c5a1e4f61";
-const NO_WAIT: Duration = Duration::ZERO;
+pub(in crate::storage) const FIRST: &str = "0b9d6f0e-3c1a-4e52-9f7b-2d8c5a1e4f60";
+pub(in crate::storage) const SECOND: &str = "1c9d6f0e-3c1a-4e52-9f7b-2d8c5a1e4f61";
+pub(in crate::storage) const NO_WAIT: Duration = Duration::ZERO;
 
-struct Folder(PathBuf);
+pub(in crate::storage) struct Folder(pub PathBuf);
 
 impl Folder {
-    fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         let name = format!("sable-device-{}-{name}", std::process::id());
         let path = std::env::temp_dir().join(name);
         let _ = fs::remove_dir_all(&path);
@@ -18,7 +18,7 @@ impl Folder {
     }
 
     /// A folder whose first copy has given out two numbers.
-    fn used(name: &str) -> Self {
+    pub fn used(name: &str) -> Self {
         let folder = Self::new(name);
         let mut device = folder.open(FIRST).device.unwrap();
         assert_eq!(device.take_number().unwrap(), 1);
@@ -26,20 +26,20 @@ impl Folder {
         folder
     }
 
-    fn open(&self, id: &str) -> Opened {
+    pub fn open(&self, id: &str) -> Opened {
         Device::open(&self.0, DEVICE_LAYOUTS, id, NO_WAIT).unwrap()
     }
 
-    fn copy(&self, number: u32) -> PathBuf {
+    pub fn copy(&self, number: u32) -> PathBuf {
         copy_folder(&self.0, number)
     }
 
-    fn database(&self) -> PathBuf {
+    pub fn database(&self) -> PathBuf {
         self.copy(1).join(DATABASE)
     }
 
     /// Every file and its content, except the ones SQLite and the locks always rebuild.
-    fn files(&self) -> Vec<(PathBuf, Vec<u8>)> {
+    pub fn files(&self) -> Vec<(PathBuf, Vec<u8>)> {
         let mut found = Vec::new();
         let mut folders = vec![self.0.clone()];
         while let Some(folder) = folders.pop() {

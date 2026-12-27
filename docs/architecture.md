@@ -31,7 +31,8 @@ Sable Atlas is a modular monolith: one React app and one TypeScript domain core,
 | Permission gateway, commands and viewer reader       | Built in `packages/core/src/gateway`. Nothing in the app uses it yet                                                |
 | Device database, installation ID and change counter  | Built beside each store. Nothing in the app uses it yet ([ADR 0014](adr/0014-campaign-identity-and-catalog.md))     |
 | Campaign catalog, with repair and rebuild            | Built. Nothing in the app uses it yet ([ADR 0014](adr/0014-campaign-identity-and-catalog.md))                       |
-| Campaign identity, archiving and device recovery     | Documented only ([ADR 0014](adr/0014-campaign-identity-and-catalog.md))                                             |
+| Recovery of a damaged device database                | Built. Nothing in the app uses it yet ([ADR 0014](adr/0014-campaign-identity-and-catalog.md))                       |
+| Campaign identity and archiving                      | Documented only ([ADR 0014](adr/0014-campaign-identity-and-catalog.md))                                             |
 | Archives, maps, sessions, rulesets and AI            | Documented only, in the [ADRs](adr/README.md)                                                                       |
 
 Folders for later parts are added when their phase starts.

@@ -11,18 +11,18 @@ use super::device::Device;
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Details {
-    name: Option<String>,
-    cover: Option<String>,
-    revisions: String,
+    pub(super) name: Option<String>,
+    pub(super) cover: Option<String>,
+    pub(super) revisions: String,
 }
 
-#[derive(Serialize, PartialEq, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Entry {
-    campaign_id: String,
-    state: String,
+    pub(super) campaign_id: String,
+    pub(super) state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    details: Option<Details>,
+    pub(super) details: Option<Details>,
 }
 
 #[derive(Deserialize)]
@@ -35,7 +35,7 @@ pub struct NewEntry {
 
 const COLUMNS: &str = "SELECT campaign_id, state, name, cover, revisions FROM catalog";
 
-fn entry_from(row: &Row) -> rusqlite::Result<Entry> {
+pub(super) fn entry_from(row: &Row) -> rusqlite::Result<Entry> {
     let revisions: Option<String> = row.get(4)?;
     let (name, cover) = (row.get(2)?, row.get(3)?);
     Ok(Entry {

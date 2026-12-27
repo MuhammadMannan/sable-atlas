@@ -153,8 +153,7 @@ export class Catalog {
     }
     if (found.status === 'found') {
       await entry.save({ state: 'ready', details: found.details });
-    } else if (!current.details && ['missing', 'empty', 'copy'].includes(found.status)) {
-      // It never had details, so it stands for a campaign that was never saved.
+    } else if (wasNeverSaved(current.details, found.status)) {
       await entry.remove();
     }
     // Otherwise the entry stays marked, and is looked at again next time.
@@ -174,6 +173,12 @@ export class Catalog {
     }
   }
 }
+
+/** An entry that never had details, and has no campaign, stands for one that was never saved. */
+export const wasNeverSaved = (
+  details: CatalogDetails | undefined,
+  status: Checked['status'],
+) => !details && ['missing', 'empty', 'copy'].includes(status);
 
 /**
  * Copies what the campaign says now, whatever was just saved. The campaign is already right,

@@ -136,6 +136,14 @@ pub fn test_open_device(
     storage.open(&storage.root.join(device), DEVICE_LAYOUTS, proposed_id)
 }
 
+/// Changes the first device database behind the app's back.
+#[tauri::command(async)]
+pub fn test_change_device(storage: State<DeviceStorage>, sql: &str) -> Result<()> {
+    Connection::open(storage.root.join("device-1").join("device.db"))
+        .and_then(|database| database.execute_batch(sql))
+        .map_err(|error| error.to_string())
+}
+
 /// Returns once this many copies of the app have called it, so they go on at the same time.
 #[tauri::command(async)]
 pub fn test_wait_for_others(copies: usize) -> Result<()> {

@@ -1,3 +1,4 @@
+import { recoverDevice } from '@sable/core';
 import type { ChangeSet, DevicePort, StoredChange } from '@sable/core';
 import {
   catalogTests,
@@ -10,6 +11,7 @@ import {
 import { invoke } from '@tauri-apps/api/core';
 import { openSqliteDevice } from '../../apps/client/src/platform/sqlite/device';
 import { sqliteCampaigns } from '../../apps/client/src/platform/sqlite/finder';
+import { sqliteRecovery } from '../../apps/client/src/platform/sqlite/recovery';
 import { openSqliteStore } from '../../apps/client/src/platform/sqlite/store';
 import {
   catalogStages,
@@ -21,6 +23,14 @@ import {
   type CatalogStage,
 } from '../storage/catalog';
 import { body, CAMPAIGN, edit, equal, rejects } from '../storage/helpers';
+import {
+  expectDamaged,
+  expectRecovered,
+  prepareDamaged,
+  recover,
+  recoverAndStop,
+  type RecoveryWorld,
+} from '../storage/recovery';
 
 /*
  * Runs inside the real desktop app, built with the `storage-test` feature. The runner is
@@ -105,12 +115,39 @@ async function openCatalogWorld(device?: string): Promise<CatalogWorld> {
     device: (await openDevice(device)).device,
     campaigns: sqliteCampaigns,
     newId: newFolder,
-    openStore: async (campaignId) => {
-      const store = await open(campaignId, [], campaignId);
-      return { store, close: () => store.close() };
-    },
+    openStore: openCampaign,
   };
 }
+
+async function openCampaign(campaignId: string) {
+  const store = await open(campaignId, [], campaignId);
+  return { store, close: () => store.close() };
+}
+
+const recoveryWorld: RecoveryWorld = {
+  campaigns: sqliteCampaigns,
+  newId: newFolder,
+  openStore: openCampaign,
+  open: () => openSqliteDevice(),
+  recovery: sqliteRecovery,
+  damage: (notes, archived) => {
+    const text = (value: string | null) => (value === null ? 'NULL' : `'${value}'`);
+    const insert = (table: string, rows: (string | null)[][]) =>
+      rows.map((row) => `INSERT INTO ${table} VALUES (${row.map(text).join()});`);
+    const sql = [
+      ...insert(
+        'notes',
+        notes.map((row) => [row.campaignId, row.memberId, row.lastOpened]),
+      ),
+      ...insert(
+        'archived',
+        archived.map((row) => [row.campaignId, row.memberId, row.archivedAt]),
+      ),
+      'DELETE FROM installation;',
+    ];
+    return invoke('test_change_device', { sql: sql.join('') });
+  },
+};
 
 async function takeNumbers(count: number) {
   const { device, created } = await openDevice();
@@ -362,6 +399,53 @@ const modes: Record<string, () => Promise<unknown>> = {
 
   /** Takes one number, and creates the database if there is none. */
   device: () => takeNumbers(1),
+
+  /** Leaves a damaged device database for the next modes. */
+  damage: async () => ({ id: await prepareDamaged(recoveryWorld) }),
+
+  async 'expect-damaged'() {
+    await expectDamaged(recoveryWorld);
+    return {};
+  },
+
+  recover: async () => ({ id: await recover(recoveryWorld) }),
+
+  'after-recovery': async () => ({ id: await expectRecovered(recoveryWorld) }),
+
+  'recover-any': () => recoverDevice(sqliteRecovery, sqliteCampaigns),
+
+  /** Several copies of the app do this at once. */
+  async 'recover-together'() {
+    await invoke('test_wait_for_others', { copies: 3 });
+    return recoverDevice(sqliteRecovery, sqliteCampaigns);
+  },
+
+  'recover-until-campaigns': () => recoverAndStop(recoveryWorld, () => log('stopped')),
+
+  /** What another copy of the app can do meanwhile. */
+  async 'use-and-recover'() {
+    const { status } = await openSqliteDevice();
+    if (status === 'open') await invoke('close_device');
+    const recovery = await recoverDevice(sqliteRecovery, sqliteCampaigns);
+    return { using: status, recovering: recovery.status };
+  },
+
+  async 'hold-device'() {
+    await openDevice();
+    await log('open');
+    await new Promise(() => undefined);
+  },
+
+  /** A page that is reloaded during a recovery must not keep the app out. */
+  async 'recover-abandoned'() {
+    const first = await sqliteRecovery.begin();
+    equal(first.status, 'ready', 'the first one');
+    await expectDamaged(recoveryWorld);
+    if (first.status !== 'ready') return {};
+    const empty = { catalog: [], notes: [], archived: [] };
+    await rejects(first.session.finish(empty), 'finishing the first one');
+    return { id: await recover(recoveryWorld) };
+  },
 
   /** Takes numbers until the runner kills the app, and logs each one. */
   async 'device-numbers'() {

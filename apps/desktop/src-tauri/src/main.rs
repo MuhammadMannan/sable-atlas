@@ -87,6 +87,9 @@ fn main() {
             campaigns::open_device,
             campaigns::take_change_number,
             campaigns::close_device,
+            campaigns::begin_recovery,
+            campaigns::finish_recovery,
+            campaigns::end_recovery,
             campaigns::catalog_entries,
             campaigns::mark_catalog,
             campaigns::lock_entry,
@@ -120,6 +123,8 @@ fn main() {
             testing::test_raw,
             #[cfg(feature = "storage-test")]
             testing::test_open_device,
+            #[cfg(feature = "storage-test")]
+            testing::test_change_device,
             #[cfg(feature = "storage-test")]
             testing::test_wait_for_others,
         ])

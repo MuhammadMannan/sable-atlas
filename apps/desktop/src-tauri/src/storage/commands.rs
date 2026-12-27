@@ -9,9 +9,11 @@ use tauri::State;
 
 use super::campaign::{Campaign, Cleanup, Loaded, Needed, OpenStatus, SaveStatus, Writes};
 use super::catalog::{Entry, NewEntry};
+use super::contents::{Contents, Salvaged};
 use super::device::{self, Device};
 use super::inspect::{self, Found, Inspection};
 use super::layout::{DEVICE_LAYOUTS, LAYOUTS};
+use super::recovery::{self, Recovery};
 
 type Result<T> = std::result::Result<T, String>;
 type OpenCampaigns = HashMap<String, Campaign>;
@@ -69,6 +71,14 @@ impl Storage {
 pub struct DeviceStorage {
     pub(super) root: PathBuf,
     open: Mutex<Option<Device>>,
+    /// Always locked after `open`.
+    recovery: Mutex<Option<Recovery>>,
+}
+
+#[derive(Serialize)]
+pub struct BegunRecovery {
+    status: recovery::Status,
+    salvaged: Option<Salvaged>,
 }
 
 #[derive(Serialize)]
@@ -84,6 +94,7 @@ impl DeviceStorage {
         Self {
             root,
             open: Mutex::default(),
+            recovery: Mutex::default(),
         }
     }
 
@@ -91,8 +102,14 @@ impl DeviceStorage {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn recovery(&self) -> MutexGuard<'_, Option<Recovery>> {
+        self.recovery.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(super) fn open(&self, root: &Path, layouts: &[&str], id: &str) -> Result<OpenedDevice> {
         let mut open = self.device();
+        // The page was reloaded during a recovery, which can't be finished any more.
+        *self.recovery() = None;
         // The page may have been reloaded without closing it. Whatever it was changing then
         // has ended, and its marks are still in the catalog.
         let (status, created) = if let Some(device) = open.as_mut() {
@@ -108,6 +125,26 @@ impl DeviceStorage {
             status,
             installation_id: open.as_ref().map(|device| device.installation_id.clone()),
             created,
+        })
+    }
+
+    pub(super) fn begin_recovery(&self, root: &Path, layouts: &[&str]) -> Result<BegunRecovery> {
+        let open = self.device();
+        let mut current = self.recovery();
+        *current = None;
+        if open.is_some() {
+            return Ok(BegunRecovery {
+                status: recovery::Status::InUse,
+                salvaged: None,
+            });
+        }
+        let begun = Recovery::begin(root, layouts, device::WAIT_FOR_SETUP)
+            .map_err(|error| error.to_string())?;
+        let (recovery, salvaged) = begun.found.unzip();
+        *current = recovery;
+        Ok(BegunRecovery {
+            status: begun.status,
+            salvaged,
         })
     }
 }
@@ -264,6 +301,30 @@ pub fn inspect_campaign(storage: State<Storage>, campaign: &str) -> Result<Inspe
     }
     inspect::inspect(&storage.root.join(campaign), campaign, LAYOUTS.len())
         .map_err(|error| error.to_string())
+}
+
+/// Keeps other copies of the app out until `finish_recovery` or `end_recovery`.
+#[tauri::command(async)]
+pub fn begin_recovery(storage: State<DeviceStorage>) -> Result<BegunRecovery> {
+    storage.begin_recovery(&storage.root, DEVICE_LAYOUTS)
+}
+
+#[tauri::command(async)]
+pub fn finish_recovery(
+    storage: State<DeviceStorage>,
+    proposed_id: &str,
+    contents: Contents,
+) -> Result<()> {
+    let mut current = storage.recovery();
+    let recovery = current.take().ok_or("The recovery has ended.")?;
+    recovery
+        .finish(DEVICE_LAYOUTS, proposed_id, &contents)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn end_recovery(storage: State<DeviceStorage>) {
+    *storage.recovery() = None;
 }
 
 #[tauri::command(async)]

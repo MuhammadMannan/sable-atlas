@@ -1,4 +1,10 @@
-import type { CatalogEntry, DevicePort, LockedEntry, OpenedDevice } from '@sable/core';
+import type {
+  CatalogEntry,
+  DeviceContents,
+  DevicePort,
+  LockedEntry,
+  OpenedDevice,
+} from '@sable/core';
 import { lockEntry, markForCheck, readEntries } from './catalog';
 import { openDatabase, type ContentCheck, type Migration } from './database';
 import { takeLock, type Release } from './locks';
@@ -10,7 +16,7 @@ import { completed, done, openExisting } from './requests';
  * without a marker was never finished, and is never used.
  */
 
-type Installation = { id: string; lastNumber: number };
+export type Installation = { id: string; lastNumber: number };
 
 /** The nth entry creates layout version n. Never change one that has been released. */
 export const deviceMigrations: readonly Migration[] = [
@@ -24,16 +30,18 @@ export const deviceMigrations: readonly Migration[] = [
   },
 ];
 
-const STORES = ['installation', 'catalog', 'notes', 'archived'];
+const TABLES = ['catalog', 'notes', 'archived'] as const;
+const STORES = ['installation', ...TABLES];
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-const databaseName = (prefix: string, number: number) => `${prefix}-${String(number)}`;
+export const databaseName = (prefix: string, number: number) =>
+  `${prefix}-${String(number)}`;
 const markerName = (prefix: string, number: number) =>
   `${databaseName(prefix, number)}-complete`;
 
-class Damaged extends Error {}
+export class Damaged extends Error {}
 
-type Options = {
+export type DeviceOptions = {
   prefix?: string;
   steps?: readonly Migration[];
   /** How long to wait for another tab that is starting. */
@@ -45,16 +53,18 @@ export async function openIndexedDbDevice({
   prefix = 'sable-device',
   steps = deviceMigrations,
   waitMs = 5000,
-}: Options = {}): Promise<OpenedDevice> {
+}: DeviceOptions = {}): Promise<OpenedDevice> {
   const releaseSetup = await takeLock(`${prefix} setup`, 'exclusive', waitMs);
   if (!releaseSetup) return { status: 'busy' };
+  let current: number | undefined;
   try {
     const lifetime = `${prefix} lifetime`;
-    const { current, highest } = await findCopies(prefix);
-    const number = current ?? highest + 1;
+    const copies = await findCopies(prefix);
+    current = copies.current;
+    const number = current ?? copies.highest + 1;
     const name = databaseName(prefix, number);
     if (current === undefined) {
-      const refused = await create(prefix, number, steps);
+      const refused = await create(prefix, number, steps, crypto.randomUUID());
       if (refused) return refused;
     } else {
       const refused = await migrate(name, lifetime, steps);
@@ -73,7 +83,8 @@ export async function openIndexedDbDevice({
       throw error;
     }
   } catch (error) {
-    if (error instanceof Damaged) return { status: 'damaged' };
+    // If creating the first one fails, there is nothing to recover.
+    if (current !== undefined && isDamage(error)) return { status: 'damaged' };
     throw error;
   } finally {
     await releaseSetup();
@@ -140,7 +151,7 @@ class IndexedDbDevice implements DevicePort {
 }
 
 /** The current number, and the highest one that any database or marker has. */
-async function findCopies(prefix: string) {
+export async function findCopies(prefix: string) {
   let current: number | undefined;
   let highest = 0;
   for (const { name = '' } of await indexedDB.databases()) {
@@ -155,32 +166,50 @@ async function findCopies(prefix: string) {
 }
 
 /**
+ * Browsers use these names when their own files can't be read. It may pass, but reporting
+ * damage changes nothing, and recovery looks again before it does anything.
+ */
+export const isDamage = (error: unknown) =>
+  error instanceof Damaged ||
+  (error instanceof DOMException &&
+    ['UnknownError', 'DataError', 'NotReadableError'].includes(error.name));
+
+/**
  * Builds a database and makes it the current one. The marker comes last, once the rest is
  * saved and read back, so stopping anywhere leaves a finished database or an unused one.
  */
-async function create(
+export async function create(
   prefix: string,
   number: number,
   steps: readonly Migration[],
-): Promise<OpenedDevice | undefined> {
+  installationId: string,
+  contents?: DeviceContents,
+): Promise<{ status: 'busy' } | undefined> {
   const name = databaseName(prefix, number);
   const opened = await openDatabase(name, steps);
   if (opened.status !== 'open') return { status: 'busy' };
-  const installation: Installation = { id: crypto.randomUUID(), lastNumber: 0 };
+  const installation: Installation = { id: installationId, lastNumber: 0 };
   try {
-    const transaction = opened.database.transaction('installation', 'readwrite', {
+    const transaction = opened.database.transaction(STORES, 'readwrite', {
       durability: 'strict',
     });
     const end = completed(transaction);
     transaction.objectStore('installation').put(installation, 'only');
+    for (const table of TABLES) {
+      for (const row of contents?.[table] ?? []) transaction.objectStore(table).put(row);
+    }
     await end;
   } finally {
     opened.database.close();
   }
 
-  const { database, installationId } = await openChecked(name);
-  database.close();
-  if (installationId !== installation.id) throw new Error('The new ID was not saved.');
+  const { database, installationId: savedId } = await openChecked(name);
+  try {
+    if (savedId !== installationId) throw new Error('The new ID was not saved.');
+    if (contents) await compare(database, contents);
+  } finally {
+    database.close();
+  }
 
   const request = indexedDB.open(markerName(prefix, number), 1);
   request.onupgradeneeded = () => {
@@ -240,8 +269,20 @@ async function migrate(
   }
 }
 
+/** Throws unless the database holds exactly these rows. */
+async function compare(database: IDBDatabase, contents: DeviceContents): Promise<void> {
+  const transaction = database.transaction(TABLES);
+  for (const table of TABLES) {
+    const saved = await done(transaction.objectStore(table).getAll());
+    const sorted = (rows: unknown[]) => rows.map((row) => JSON.stringify(row)).sort();
+    if (JSON.stringify(sorted(saved)) !== JSON.stringify(sorted(contents[table]))) {
+      throw new Error(`The recovered ${table} rows were not saved correctly.`);
+    }
+  }
+}
+
 /** Opens a database that must exist, and only reads it. */
-async function openChecked(name: string) {
+export async function openChecked(name: string) {
   const database = await openExisting(name);
   if (!database) throw new Damaged('The database is missing.');
   try {
