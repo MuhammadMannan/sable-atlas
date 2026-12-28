@@ -3,8 +3,9 @@ import { canonicalJson } from '../storage/json';
 import type { StoragePort } from '../storage/port';
 import type { Audience, StoredRecord } from '../storage/records';
 import type { StorageTest, TestDatabase } from '../storage/suite';
-import { accessRef, createCampaign, type Stamp } from './access';
+import { accessRef, type Stamp } from './access';
 import { commands } from './commands';
+import { createCampaign, NAME_LIMIT, type CampaignContents } from './creation';
 import { createGateway, type Response, type Session } from './gateway';
 
 /**
@@ -19,6 +20,8 @@ const DM: Audience = { kind: 'dm' };
 const PARTY: Audience = { kind: 'party' };
 const PUBLIC: Audience = { kind: 'public' };
 const only = (...userIds: string[]): Audience => ({ kind: 'users', userIds });
+
+const CONTENTS = { name: 'Saltmarsh', cover: 'sea', description: '', ruleset: null };
 
 const REFUSED: Response = { status: 'refused' };
 const SAVED: Response = { status: 'saved' };
@@ -55,7 +58,8 @@ class World {
 
   static async create(database: TestDatabase): Promise<World> {
     const world = new World(database, database.store);
-    equal(await createCampaign(world.store, CAMPAIGN, 'dm', stamp()), 'created', 'setup');
+    const created = await createCampaign(world.store, CAMPAIGN, 'dm', CONTENTS, stamp());
+    equal(created, 'created', 'setup');
     for (const [memberId, role] of [
       ['ana', 'player'],
       ['ben', 'player'],
@@ -799,11 +803,53 @@ test('only set-access changes access, and there is always a DM', async (world) =
 test('a campaign gets its first DM only once', async (world) => {
   await world.changesNothing(async () => {
     for (const userId of ['stranger', 'ana', 'dm']) {
-      const again = await createCampaign(world.store, CAMPAIGN, userId, stamp());
+      const again = await createCampaign(
+        world.store,
+        CAMPAIGN,
+        userId,
+        CONTENTS,
+        stamp(),
+      );
       equal(again, 'exists', `creating it again for ${userId}`);
     }
   });
   equal(await world.read('stranger', 'list', {}), REFUSED, 'the stranger');
+});
+
+test('a new campaign is refused if a value is wrong', async (world) => {
+  const wrong: Record<string, Partial<Record<keyof CampaignContents, unknown>>> = {
+    'no name': { name: '' },
+    'only spaces': { name: '  ' },
+    'spaces around the name': { name: ' Saltmarsh' },
+    'a long name': { name: 'x'.repeat(NAME_LIMIT + 1) },
+    'no cover': { cover: null },
+    'no description': { description: undefined },
+    'an empty ruleset': { ruleset: '' },
+  };
+  await world.changesNothing(async () => {
+    for (const [what, value] of Object.entries(wrong)) {
+      const contents = { ...CONTENTS, ...value } as CampaignContents;
+      const refused = await createCampaign(
+        world.store,
+        CAMPAIGN,
+        'dm',
+        contents,
+        stamp(),
+      ).then(
+        () => false,
+        () => true,
+      );
+      equal(refused, true, what);
+    }
+  });
+});
+
+test('nobody but the DM sees anything of a new campaign', async (world) => {
+  for (const userId of ['ana', 'watcher']) {
+    const answer = await world.read(userId, 'records', { ids: [CAMPAIGN, 'dm'] });
+    equal(JSON.stringify(answer).includes(CONTENTS.name), false, `${userId} reading it`);
+    equal(JSON.stringify(answer).includes('role'), false, `${userId} reading the role`);
+  }
 });
 
 // --- Failures -----------------------------------------------------------------------------
@@ -825,6 +871,40 @@ test('an interrupted command saves nothing and explains nothing', async (world) 
   }
   equal(failures > 1, true, 'the command was interrupted');
   equal(world.reported.length, failures, 'reported errors');
+});
+
+test('a record that differs from its history is reported to the DM only', async (world) => {
+  await createTown(world);
+  const inconsistent = () => Promise.resolve({ status: 'inconsistent' as const });
+  const store = altered(world.store, { commit: inconsistent });
+  const payload = { recordId: 'npc', type: 'entry', status: 'draft', sections: [] };
+  for (const userId of ['dm', ...MAY_NOT_WRITE]) {
+    const answer = await world
+      .session(userId, store)
+      .handle({ type: 'command', commandId: newId(), name: 'create-record', payload });
+    const expected = userId === 'dm' ? { status: 'inconsistent' } : REFUSED;
+    equal(answer, expected, userId);
+  }
+  equal(world.reported.length, 0, 'reported errors');
+});
+
+test('a save waits for its number, and fails without one', async (world) => {
+  const payload = { recordId: 'npc', type: 'entry', status: 'draft', sections: [] };
+  const save = (number: () => Promise<Stamp>) =>
+    createGateway({
+      store: world.store,
+      campaignId: CAMPAIGN,
+      stamp: number,
+      report: (error) => world.reported.push(error),
+    })
+      .openSession('dm')
+      .handle({ type: 'command', commandId: 'numbered', name: 'create-record', payload });
+  await world.changesNothing(async () => {
+    const none = await save(() => Promise.reject(new Error('the device is gone')));
+    equal(none, { status: 'failed' }, 'without a number');
+  });
+  equal(world.reported.length, 1, 'reported errors');
+  equal(await save(() => Promise.resolve(stamp())), SAVED, 'with a number');
 });
 
 test('an error in the store never reaches the caller', async (world) => {

@@ -1,20 +1,23 @@
 import { CAMPAIGN_TYPE } from '../gateway/access';
+import { PROFILE_KEY } from '../gateway/creation';
 import type { StoredRecord } from '../storage/records';
 import type { CatalogDetails } from './port';
-
-/** The section of the campaign's own record that holds its name and cover (ADR 0014). */
-export const PROFILE_KEY = 'profile';
 
 /** What looking at a campaign found. Looking never creates, migrates or changes one. */
 export type Inspection =
   | { status: 'found'; details: CatalogDetails }
   /** There is no database. */
   | { status: 'missing' }
-  /** There is a database, but no campaign was ever saved in it. */
+  /** There is a database, but no campaign was ever saved in it: no records and no history. */
   | { status: 'empty' }
   /** It holds another campaign, so someone copied it. */
   | { status: 'copy' }
   | { status: 'damaged' }
+  /**
+   * Its own record doesn't match its history, or is missing although it has one. Only the
+   * browser looks for this. Opening it finds out whether that can be repaired.
+   */
+  | { status: 'inconsistent' }
   | { status: 'newer-version' }
   /** Opening it would migrate it first. */
   | { status: 'older-version' }
@@ -35,7 +38,7 @@ export type CampaignFinder = {
 
 /**
  * Decides what a campaign database is. `records` holds the record with the campaign's ID and
- * every record of the campaign type; `isEmpty` says whether there are no records at all.
+ * every record of the campaign type; `isEmpty` says whether there are no records and no history.
  */
 export function inspectRecords(
   campaignId: string,

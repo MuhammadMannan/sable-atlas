@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{faults, files};
@@ -41,8 +44,24 @@ pub enum OpenStatus {
     NewerVersion,
     /// Damaged. It was left as it is.
     Corrupt,
-    /// Another copy of the app has it open.
+    /// Another copy of the app has it open, or is looking at it.
     InUse,
+    /// This copy of the app has it open already. Closing this opening must not end that one.
+    AlreadyOpen,
+    /// There is none, and it was only to be opened. Nothing was created.
+    Missing,
+    /// No campaign was ever saved in it: no records and no history. It was left as it is.
+    Empty,
+    /// There is one, and it was only to be created.
+    Exists,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mode {
+    /// Makes the folder and a database without content. Refuses if there is a database.
+    Create,
+    /// Creates neither.
+    Existing,
 }
 
 #[derive(Deserialize)]
@@ -125,21 +144,50 @@ pub enum Cleanup {
 }
 
 impl Campaign {
-    /// Opens a campaign folder, creating or migrating its database if needed. A campaign is
+    /// Opens or creates a campaign folder, and migrates its database if needed. A campaign is
     /// returned only for `Open` and `Migrated`.
-    pub fn open(folder: &Path, layouts: Vec<String>) -> Result<(OpenStatus, Option<Self>)> {
-        fs::create_dir_all(folder)?;
-        let lock = OpenOptions::new()
+    ///
+    /// **It only finds out whether the database is intact.** It doesn't compare records with
+    /// their history, as the browser does (docs/adr/0003).
+    pub fn open(
+        folder: &Path,
+        layouts: Vec<String>,
+        mode: Mode,
+    ) -> Result<(OpenStatus, Option<Self>)> {
+        if mode == Mode::Create {
+            fs::create_dir_all(folder)?;
+        } else {
+            faults::reached("open-looking");
+            // Before the lock, because taking it can create its file.
+            if !exists(folder)? {
+                return Ok((OpenStatus::Missing, None));
+            }
+            faults::reached("open-found");
+        }
+        let lock = match OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(folder.join(LOCK))?;
+            .open(folder.join(LOCK))
+        {
+            // The folder was removed meanwhile. This never makes it again.
+            Err(error) if error.kind() == ErrorKind::NotFound && mode == Mode::Existing => {
+                return Ok((OpenStatus::Missing, None));
+            }
+            result => result?,
+        };
         match lock.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Ok((OpenStatus::InUse, None)),
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
-        match Self::open_locked(folder, layouts, lock) {
+        // Now that nobody else can create or open it.
+        match (mode, exists(folder)?) {
+            (Mode::Create, true) => return Ok((OpenStatus::Exists, None)),
+            (Mode::Existing, false) => return Ok((OpenStatus::Missing, None)),
+            _ => {}
+        }
+        match Self::open_locked(folder, layouts, lock, mode) {
             Err(error) if is_corrupt(error.as_ref()) => Ok((OpenStatus::Corrupt, None)),
             result => result,
         }
@@ -149,8 +197,11 @@ impl Campaign {
         folder: &Path,
         layouts: Vec<String>,
         lock: File,
+        mode: Mode,
     ) -> Result<(OpenStatus, Option<Self>)> {
-        let mut connection = Connection::open(folder.join(DATABASE))?;
+        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        flags.set(OpenFlags::SQLITE_OPEN_CREATE, mode == Mode::Create);
+        let mut connection = Connection::open_with_flags(folder.join(DATABASE), flags)?;
         connection.busy_timeout(WAIT_FOR_OTHERS)?;
         let version = layout_version(&connection)?;
         if version > layouts.len() {
@@ -160,6 +211,10 @@ impl Campaign {
         }
         if !is_intact(&connection)? {
             return Ok((OpenStatus::Corrupt, None));
+        }
+        if mode == Mode::Existing && (version == 0 || is_empty(&connection)?) {
+            connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+            return Ok((OpenStatus::Empty, None));
         }
         configure(&connection)?;
         if version == 0 {
@@ -482,7 +537,7 @@ impl Campaign {
         faults::reached("migration-accepted");
         files::replace(&copy, &database)?;
         faults::reached("migration-switched");
-        Self::open_locked(&folder, layouts, _lock)
+        Self::open_locked(&folder, layouts, _lock, Mode::Existing)
     }
 
     /// Closes a failed migration and removes its copy. The original stays as it was.
@@ -514,6 +569,20 @@ impl Campaign {
         )?;
         Ok(())
     }
+}
+
+/// Whether the folder has a database. An error is never taken for "no".
+fn exists(folder: &Path) -> Result<bool> {
+    Ok(folder.join(DATABASE).try_exists()?)
+}
+
+/// Whether nothing was ever saved: no records and no history.
+pub(super) fn is_empty(connection: &Connection) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM records) AND NOT EXISTS (SELECT 1 FROM changes)",
+        [],
+        |row| row.get(0),
+    )?)
 }
 
 fn save_change(transaction: &Transaction, change: &ChangeRow) -> rusqlite::Result<()> {

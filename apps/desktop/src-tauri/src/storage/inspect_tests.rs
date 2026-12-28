@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::storage::campaign::{Campaign, OpenStatus};
+use crate::storage::campaign::{Campaign, Mode, OpenStatus};
 use crate::storage::layout::LAYOUTS;
 
 const ID: &str = "0b9d6f0e-3c1a-4e52-9f7b-2d8c5a1e4f60";
@@ -25,7 +25,11 @@ impl Campaigns {
 
     fn open(&self) -> (OpenStatus, Option<Campaign>) {
         let layouts = LAYOUTS.iter().map(ToString::to_string).collect();
-        Campaign::open(&self.folder(), layouts).unwrap()
+        let mode = match self.folder().join(DATABASE).exists() {
+            true => Mode::Existing,
+            false => Mode::Create,
+        };
+        Campaign::open(&self.folder(), layouts, mode).unwrap()
     }
 
     /// A closed campaign with one record.

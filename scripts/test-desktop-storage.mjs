@@ -99,6 +99,30 @@ async function kill(folder, mode, lines, stopAt, during) {
   return log();
 }
 
+/** Stops a mode at one point, does something meanwhile, lets it go on and returns its report. */
+async function pause(folder, mode, stopAt, during) {
+  const { child, ended } = start(folder, mode, stopAt);
+  const path = join(folder, 'log.txt');
+  const deadline = Date.now() + LIMIT;
+  const stopped = () =>
+    existsSync(path) && readFileSync(path, 'utf8').includes(`stopped at ${stopAt}\n`);
+  while (!stopped() && child.exitCode === null && Date.now() < deadline) await wait(20);
+  try {
+    if (!stopped()) throw new Error(`"${mode}" never got to ${stopAt}`);
+    during();
+    writeFileSync(join(folder, 'go-on'), '');
+  } catch (error) {
+    child.kill('SIGKILL');
+    throw error;
+  }
+  const timer = setTimeout(() => child.kill('SIGKILL'), LIMIT);
+  await ended;
+  clearTimeout(timer);
+  const report = join(folder, 'report.json');
+  if (!existsSync(report)) throw new Error(`"${mode}" ended without a report`);
+  return JSON.parse(readFileSync(report, 'utf8'));
+}
+
 function filesWith(folder, text) {
   return readdirSync(folder, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
@@ -245,6 +269,63 @@ await check(
     await run(folder, 'after-catalog-together');
   },
 );
+
+// --- Opening a campaign -------------------------------------------------------------------
+
+const campaignFolder = (folder) => join(folder, 'campaigns', CAMPAIGN);
+/** What is left of a campaign: its files, or nothing if there is no folder. */
+const campaignFiles = (folder) =>
+  existsSync(campaignFolder(folder)) ? readdirSync(campaignFolder(folder)).sort() : null;
+const updateLocks = (folder) => {
+  const locks = join(folder, 'device', 'campaign-locks');
+  return existsSync(locks) ? readdirSync(locks) : [];
+};
+
+await check('opening an unknown campaign leaves nothing', async (folder) => {
+  equal(await run(folder, 'open-campaign'), { status: 'missing' }, 'the result');
+  equal([campaignFiles(folder), updateLocks(folder)], [null, []], 'files');
+  await kill(folder, 'open-campaign', 1, 'open-looking');
+  equal([campaignFiles(folder), updateLocks(folder)], [null, []], 'after a kill');
+});
+
+const disappearances = {
+  folder: (folder) => {
+    rmSync(campaignFolder(folder), { recursive: true });
+    return null;
+  },
+  database: (folder) => {
+    rmSync(join(campaignFolder(folder), 'campaign.db'));
+    return campaignFiles(folder);
+  },
+};
+for (const [what, remove] of Object.entries(disappearances)) {
+  await check(
+    `a ${what} that disappears during opening isn't made again`,
+    async (folder) => {
+      await run(folder, 'prepare-campaign');
+      const { entries } = await run(folder, 'list-campaigns');
+      equal(entries.length, 1, 'entries');
+      // Creating it took the update lock. No opening may bring its file back.
+      rmSync(join(folder, 'device', 'campaign-locks'), { recursive: true });
+      let left;
+      const report = await pause(folder, 'open-campaign', 'open-found', () => {
+        left = remove(folder);
+      });
+      equal(report, { status: 'missing' }, 'the result');
+      equal([campaignFiles(folder), updateLocks(folder)], [left, []], 'files');
+      equal((await run(folder, 'list-campaigns')).entries, entries, 'the list');
+    },
+  );
+}
+
+await check('only one of two copies of the app can open a campaign', async (folder) => {
+  await run(folder, 'prepare-campaign');
+  await kill(folder, 'hold-campaign', 1, '', async () => {
+    const other = await run(folder, 'open-campaign', LIMIT, 'other.json');
+    equal(other, { status: 'in-use' }, 'the other copy');
+  });
+  equal(await run(folder, 'open-campaign'), { status: 'open' }, 'afterwards');
+});
 
 const catalogStages = [
   'creating, marked',

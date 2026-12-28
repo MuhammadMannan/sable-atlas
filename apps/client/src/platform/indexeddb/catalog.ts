@@ -1,4 +1,4 @@
-import type { CatalogEntry, LockedEntry } from '@sable/core';
+import type { CatalogEntry, DeviceNote, LockedEntry } from '@sable/core';
 import type { Release } from './locks';
 import { abort, completed, done, queueWrites } from './requests';
 
@@ -82,6 +82,21 @@ export function lockEntry(
       await change(database, (catalog) => {
         catalog.delete(campaignId);
       });
+    },
+    async readNote() {
+      checkLock();
+      const notes = database.transaction('notes').objectStore('notes');
+      return (await done(notes.get(campaignId))) as DeviceNote | undefined;
+    },
+    async saveNote({ memberId, lastOpened }) {
+      checkLock();
+      const transaction = database.transaction('notes', 'readwrite', {
+        durability: 'strict',
+      });
+      const end = completed(transaction);
+      const note: DeviceNote = { campaignId, memberId, lastOpened };
+      transaction.objectStore('notes').put(note);
+      await end;
     },
     async release() {
       held = false;

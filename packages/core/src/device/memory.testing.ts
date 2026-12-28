@@ -2,20 +2,21 @@ import { MemoryStore } from '../storage/memory';
 import type { StoredRecord } from '../storage/records';
 import type { CatalogWorld } from './catalog-suite';
 import { inspectRecords, type CampaignFinder } from './inspection';
-import type { CatalogEntry, DevicePort, LockedEntry } from './port';
+import type { CatalogEntry, DeviceNote, DevicePort, LockedEntry } from './port';
 
 /** The simplest things that keep the contracts, to check the shared tests themselves. */
 export type MemoryDevice = {
   id: string;
   last: number;
   entries: Map<string, CatalogEntry>;
+  notes: Map<string, DeviceNote>;
   /** Who waits for each held lock. */
   locks: Map<string, (() => void)[]>;
 };
 
 export function memoryDevice(number: number): MemoryDevice {
   const id = `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
-  return { id, last: 0, entries: new Map(), locks: new Map() };
+  return { id, last: 0, entries: new Map(), notes: new Map(), locks: new Map() };
 }
 
 export function openMemoryDevice(saved: MemoryDevice): DevicePort {
@@ -57,7 +58,7 @@ export function openMemoryDevice(saved: MemoryDevice): DevicePort {
 }
 
 function lockedEntry(
-  { entries, locks }: MemoryDevice,
+  { entries, notes, locks }: MemoryDevice,
   campaignId: string,
   run: <T>(action: () => T) => Promise<T>,
 ): LockedEntry {
@@ -76,6 +77,11 @@ function lockedEntry(
     remove: () =>
       whileHeld(() => {
         entries.delete(campaignId);
+      }),
+    readNote: () => whileHeld(() => notes.get(campaignId)),
+    saveNote: (note) =>
+      whileHeld(() => {
+        notes.set(campaignId, { campaignId, ...note });
       }),
     release: () =>
       whileHeld(() => {
@@ -110,6 +116,15 @@ export function memoryWorld(): CatalogWorld {
       const store = stores.get(campaignId) ?? new MemoryStore(campaignId);
       stores.set(campaignId, store);
       return Promise.resolve({ store, close: () => Promise.resolve() });
+    },
+    async openExisting(campaignId) {
+      const store = stores.get(campaignId);
+      if (!store) return { status: 'missing' };
+      if ((await store.query({ by: 'all' })).length === 0) return { status: 'empty' };
+      const close = () => Promise.resolve();
+      const check = () =>
+        Promise.resolve({ status: 'open' as const, store, repaired: false });
+      return { status: 'unchecked', campaign: { check, close } };
     },
   };
 }

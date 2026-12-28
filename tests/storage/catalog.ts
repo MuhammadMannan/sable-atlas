@@ -1,6 +1,12 @@
 import { Catalog } from '@sable/core';
 import type { CampaignFinder, CatalogEntry } from '@sable/core';
-import { rename, saveNew, type CatalogWorld, type TestStore } from '@sable/core/testing';
+import {
+  openCampaign,
+  rename,
+  saveNew,
+  type CatalogWorld,
+  type TestStore,
+} from '@sable/core/testing';
 import { equal } from './helpers';
 
 /*
@@ -143,17 +149,13 @@ export async function shareCatalog(world: CatalogWorld): Promise<number[]> {
     await catalog.repair();
     // On desktop another copy of the app may have it open. Then this one tries again.
     for (let renames = 0; renames < 2;) {
-      const now = await catalog.open(id, async () => {
-        const store = await world.openStore(id).catch(() => undefined);
-        opened = store;
-        return store?.store;
-      });
-      if (now.status === 'done' && now.store && opened) {
-        const { store, close } = opened;
+      const now = await openCampaign(world, id, catalog);
+      const { store } = now;
+      if (store) {
         const changed = await catalog.change(id, store, () =>
           rename(store, id, crypto.randomUUID()),
         );
-        await close();
+        await now.close();
         equal(changed.status, 'done', 'renaming');
         renames += 1;
       } else await new Promise((resolve) => setTimeout(resolve, 5));

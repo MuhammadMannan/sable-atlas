@@ -1,5 +1,4 @@
 import type { ChangeSet, Check } from '../storage/changes';
-import type { StoragePort } from '../storage/port';
 import type { PartRef, StoredRecord } from '../storage/records';
 
 export const ROLES = ['dm', 'player', 'spectator'] as const;
@@ -55,52 +54,3 @@ export function accessOf(
 
 /** What trusted code adds to every change. None of it comes from a request. */
 export type Stamp = Pick<ChangeSet, 'changeId' | 'replicaId' | 'seq' | 'at'>;
-
-/**
- * Creates an empty campaign and makes one user its DM. For the app itself, never for a
- * request: it is the only write that nobody's stored access allows. It works once, because
- * the campaign's own record can only be created once.
- */
-export async function createCampaign(
-  store: StoragePort,
-  campaignId: string,
-  dmId: string,
-  stamp: Stamp,
-): Promise<'created' | 'exists'> {
-  const header = (type: string) => ({
-    campaignId,
-    type,
-    schemaVersion: SCHEMA_VERSION,
-    status: 'published' as const,
-    createdBy: dmId,
-  });
-  const result = await store.commit({
-    ...stamp,
-    commandId: stamp.changeId,
-    actorId: dmId,
-    checks: [],
-    ops: [
-      {
-        target: { kind: 'header', recordId: campaignId },
-        parents: [],
-        action: 'put',
-        value: header(CAMPAIGN_TYPE),
-      },
-      {
-        target: { kind: 'header', recordId: dmId },
-        parents: [],
-        action: 'put',
-        value: header(MEMBER_TYPE),
-      },
-      {
-        target: accessRef(dmId),
-        parents: [],
-        action: 'put',
-        value: { audience: { kind: 'dm' }, data: { role: 'dm' } },
-      },
-    ],
-  });
-  if (result.status === 'saved') return 'created';
-  if (result.status === 'conflict' || result.status === 'already-saved') return 'exists';
-  throw new Error(`The campaign was not created: ${result.status}.`);
-}

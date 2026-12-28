@@ -10,10 +10,13 @@ import {
   openIndexedDbDevice,
 } from '../../apps/client/src/platform/indexeddb/device';
 import { indexedDbCampaigns } from '../../apps/client/src/platform/indexeddb/finder';
-import { openIndexedDbStore } from '../../apps/client/src/platform/indexeddb/store';
+import {
+  CAMPAIGN_PREFIX,
+  openIndexedDbStore,
+} from '../../apps/client/src/platform/indexeddb/store';
 import { beforeOpening, change, databases } from './backup';
 import { equal, rejects } from './helpers';
-import { dump, failOnPut, stopFailing } from './scenarios';
+import { dump, failOnPut, open as openStore, stopFailing } from './scenarios';
 
 const FIRST = 'sable-device-1';
 const MARKER = 'sable-device-1-complete';
@@ -42,13 +45,13 @@ export async function openCatalogWorld(): Promise<CatalogWorld> {
     campaigns: indexedDbCampaigns,
     newId: () => crypto.randomUUID(),
     openStore: openCampaign,
+    openExisting: openIndexedDbStore,
   };
 }
 
 export async function openCampaign(campaignId: string): Promise<TestStore> {
-  const opened = await openIndexedDbStore(campaignId);
-  if (opened.status !== 'open') throw new Error(`could not open: ${opened.status}`);
-  const { store } = opened;
+  const name = `${CAMPAIGN_PREFIX}${campaignId}`;
+  const store = await openStore({ campaignId, name });
   return {
     store,
     close: () => {

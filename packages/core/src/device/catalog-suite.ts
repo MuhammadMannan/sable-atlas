@@ -1,8 +1,10 @@
-import { createCampaign, SCHEMA_VERSION } from '../gateway/access';
+import { SCHEMA_VERSION } from '../gateway/access';
+import { createCampaign, PROFILE_KEY } from '../gateway/creation';
 import type { ChangeSet } from '../storage/changes';
 import type { StoragePort } from '../storage/port';
-import { Catalog } from './catalog';
-import { PROFILE_KEY, type CampaignFinder } from './inspection';
+import { Catalog, type UncheckedCampaign } from './catalog';
+import { deletions, Steps } from './deletions';
+import type { CampaignFinder } from './inspection';
 import type { DevicePort, LockedEntry } from './port';
 
 /** A device database with an empty catalog, and the campaigns beside it. */
@@ -13,7 +15,23 @@ export type CatalogWorld = {
   newId(): string;
   /** Opens a campaign's store, and creates its database if there is none. */
   openStore(campaignId: string): Promise<TestStore>;
+  /** Opens a campaign the way the app does: it creates nothing, and checks nothing yet. */
+  openExisting(campaignId: string): Promise<OpenedExisting>;
 };
+
+export type OpenedExisting =
+  | { status: 'unchecked'; campaign: UncheckedCampaign<StoragePort> }
+  | {
+      status:
+        | 'missing'
+        | 'empty'
+        | 'newer-version'
+        | 'blocked'
+        | 'backup-failed'
+        | 'migration-failed'
+        | 'corrupt'
+        | 'in-use';
+    };
 
 export type TestStore = { store: StoragePort; close: () => Promise<void> };
 
@@ -42,7 +60,12 @@ export const catalogTests: CatalogTest[] = [
     async run(world) {
       const id = world.newId();
       const opened = await world.openStore(id);
-      await createCampaign(opened.store, id, 'dm', stamp());
+      await saveNew(opened.store, id, 'Gone');
+      await new Steps(opened.store, id).remove({
+        kind: 'part',
+        recordId: id,
+        key: PROFILE_KEY,
+      });
       await opened.close();
       await new Catalog(world.device, world.campaigns).rebuild();
       const entry = await entryOf(world, id);
@@ -257,7 +280,11 @@ export const catalogTests: CatalogTest[] = [
       await edit(world, id, async () => {
         const never = () => Promise.reject(new Error('this must not run'));
         equal(await impatient.change(id, store, never), { status: 'busy' }, 'changing');
-        equal(await impatient.open(id, never), { status: 'busy' }, 'opening');
+        equal(
+          await impatient.open(id, () => world.openExisting(id)),
+          { status: 'busy' },
+          'opening',
+        );
         equal(await impatient.create(id, never), { status: 'busy' }, 'creating');
       });
       const after = await impatient.change(id, store, () => rename(store, id, 'New'));
@@ -330,15 +357,106 @@ export const catalogTests: CatalogTest[] = [
       await close();
       equal((await entryOf(world, id))?.details?.name, 'Old', 'before');
       const catalog = new Catalog(world.device, world.campaigns);
-      let opened: TestStore | undefined;
-      await catalog.open(id, async () => {
-        opened = await world.openStore(id);
-        return opened.store;
-      });
-      await opened?.close();
+      const opened = await openCampaign(world, id, catalog);
+      equal([opened.status, opened.repaired], ['open', false], 'the result');
+      await opened.close();
       equal((await entryOf(world, id))?.details?.name, 'Renamed elsewhere', 'after');
     },
   },
+  {
+    name: 'opening an unknown campaign creates nothing',
+    async run(world) {
+      const id = world.newId();
+      const before = await world.device.entries();
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        equal((await openCampaign(world, id)).status, 'missing', 'the result');
+      }
+      equal((await world.campaigns.inspect(id)).status, 'missing', 'the campaign');
+      const { campaignIds } = await world.campaigns.find();
+      equal(campaignIds.includes(id), false, 'whether it was created');
+      equal(await world.device.entries(), before, 'the entries');
+    },
+  },
+  {
+    name: 'a listed campaign whose data is gone stays listed',
+    async run(world) {
+      const id = world.newId();
+      const details = { name: 'Lost', cover: null, revisions: '{}' };
+      await edit(world, id, (entry) => entry.save({ state: 'ready', details }));
+      equal((await openCampaign(world, id)).status, 'missing', 'the result');
+      equal(
+        await entryOf(world, id),
+        { campaignId: id, state: 'ready', details },
+        'the entry',
+      );
+      equal((await world.campaigns.inspect(id)).status, 'missing', 'the campaign');
+    },
+  },
+  {
+    name: 'a database without a campaign is reported as empty and not changed',
+    async run(world) {
+      const id = world.newId();
+      await (await world.openStore(id)).close();
+      equal((await openCampaign(world, id)).status, 'empty', 'the result');
+      equal((await world.campaigns.inspect(id)).status, 'empty', 'the campaign');
+      equal(await entryOf(world, id), undefined, 'the entry');
+    },
+  },
+  {
+    name: 'a campaign that was opened while busy is closed again',
+    async run(world) {
+      const id = world.newId();
+      await save(world, id, 'Busy');
+      const impatient = new Catalog(world.device, world.campaigns, 0);
+      await edit(world, id, async () => {
+        let closed = 0;
+        const result = await impatient.open(id, async () => {
+          const opened = await world.openExisting(id);
+          if (!('campaign' in opened)) return opened;
+          const { campaign } = opened;
+          const close = () => {
+            closed += 1;
+            return campaign.close();
+          };
+          return { ...opened, campaign: { check: () => campaign.check(), close } };
+        });
+        equal(
+          [result.status, closed],
+          ['busy', 1],
+          'the result, and how often it closed',
+        );
+        // On desktop this would be `in-use` if it was still open.
+        equal((await world.campaigns.inspect(id)).status, 'found', 'the campaign');
+      });
+      const opened = await openCampaign(world, id);
+      equal(opened.status, 'open', 'afterwards');
+      await opened.close();
+    },
+  },
+  ...Object.entries(deletions).map(([name, deletion]) => ({
+    name: `opens normally after a deletion: ${name}`,
+    async run(world: CatalogWorld) {
+      const id = world.newId();
+      const { store, close } = await create(world, id, 'Whole');
+      const steps = new Steps(store, id);
+      await steps.prepare();
+      await deletion.run(steps, id);
+      const before = await contentOf(store);
+      await close();
+
+      const opened = await openCampaign(world, id);
+      equal([opened.status, opened.repaired], ['open', false], 'the result');
+      if (!opened.store) throw new Error('there is no store');
+      equal(await contentOf(opened.store), before, 'the content');
+      await new Steps(opened.store, id).goOn();
+      await opened.close();
+
+      await new Catalog(world.device, world.campaigns).rebuild();
+      const entry = await entryOf(world, id);
+      const expected = deletion.recordId === 'town' ? 'Whole' : null;
+      equal([entry?.state, entry?.details?.name], ['ready', expected], 'the entry');
+    },
+  })),
   {
     name: 'when campaigns cannot be read, nothing is marked missing or dropped',
     async run(world) {
@@ -421,15 +539,36 @@ async function save(world: CatalogWorld, id: string, name: string): Promise<void
 }
 
 export async function saveNew(store: StoragePort, id: string, name: string) {
-  const { changeId, ...rest } = stamp();
-  const change = profileChange(id, name, []);
-  await commit(store, {
-    ...change,
-    ...rest,
-    changeId,
-    commandId: changeId,
-    ops: [headerOp(id, id, 'campaign'), ...change.ops],
+  const contents = { name, cover: 'cover-1', description: '', ruleset: null };
+  const created = await createCampaign(store, id, 'dm', contents, stamp());
+  if (created !== 'created') throw new Error('the test campaign already exists');
+}
+
+/** Opens a campaign through the catalog. `close` also works if it wasn't opened. */
+export async function openCampaign(
+  world: Omit<CatalogWorld, 'newId'>,
+  id: string,
+  catalog = new Catalog(world.device, world.campaigns),
+) {
+  let campaign: UncheckedCampaign<StoragePort> | undefined;
+  const result = await catalog.open(id, async () => {
+    const opened = await world.openExisting(id);
+    if ('campaign' in opened) campaign = opened.campaign;
+    return opened;
   });
+  return {
+    status: result.status,
+    store: 'store' in result ? result.store : undefined,
+    repaired: 'repaired' in result && result.repaired,
+    close: async () => campaign?.close(),
+  };
+}
+
+/** Everything a campaign holds, read through its store. */
+async function contentOf(store: StoragePort) {
+  const records = await store.query({ by: 'all' });
+  const histories = records.map(({ header }) => store.history(header.id));
+  return { records, histories: await Promise.all(histories) };
 }
 
 /** Keeps trying, because someone else may rename it at the same time. */
@@ -564,6 +703,8 @@ class Stopper {
               read: () => before(() => entry.read()),
               save: (next) => before(() => entry.save(next)),
               remove: () => before(() => entry.remove()),
+              readNote: () => before(() => entry.readNote()),
+              saveNote: (note) => before(() => entry.saveNote(note)),
               // The system frees the lock of an app that dies.
               release: () => entry.release(),
             }
@@ -600,6 +741,8 @@ function failingAfterMark(device: DevicePort): DevicePort {
         entry && {
           read: () => entry.read(),
           remove: () => entry.remove(),
+          readNote: () => entry.readNote(),
+          saveNote: (note) => entry.saveNote(note),
           release: async () => {
             await entry.release();
             throw new Error('the lock is gone');

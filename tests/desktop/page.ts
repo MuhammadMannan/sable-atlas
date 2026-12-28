@@ -4,6 +4,7 @@ import {
   catalogTests,
   deviceTests,
   gatewayTests,
+  openCampaign as openListed,
   storageTests,
   type CatalogWorld,
   type TestDatabase,
@@ -12,10 +13,14 @@ import { invoke } from '@tauri-apps/api/core';
 import { openSqliteDevice } from '../../apps/client/src/platform/sqlite/device';
 import { sqliteCampaigns } from '../../apps/client/src/platform/sqlite/finder';
 import { sqliteRecovery } from '../../apps/client/src/platform/sqlite/recovery';
-import { openSqliteStore } from '../../apps/client/src/platform/sqlite/store';
+import {
+  createSqliteStore,
+  openSqliteStore,
+} from '../../apps/client/src/platform/sqlite/store';
 import {
   catalogStages,
   changeCatalogAndStop,
+  create,
   expectLocked,
   expectRepaired,
   expectSharedCatalog,
@@ -56,11 +61,20 @@ const folderNumber = (n: number) =>
 /** The one that tests with a restart use. */
 const RESTARTED = folderNumber(0);
 
-function tryOpen(folder: string, extraLayouts: string[] = [], campaignId = CAMPAIGN) {
-  return openSqliteStore(campaignId, {
-    folder,
-    open: (campaign) => invoke('test_open', { campaign, extraLayouts }),
-  });
+/** Opens a campaign, and creates it if there is none. */
+async function tryOpen(
+  folder: string,
+  extraLayouts: string[] = [],
+  campaignId = CAMPAIGN,
+) {
+  const call = (create: boolean) => (campaign: string) =>
+    invoke<never>('test_open', { campaign, extraLayouts, create });
+  const created = await createSqliteStore(campaignId, { folder, create: call(true) });
+  if (created.status === 'created') {
+    return { status: 'open' as const, store: created.store };
+  }
+  const opened = await openSqliteStore(campaignId, { folder, open: call(false) });
+  return 'campaign' in opened ? opened.campaign.check() : opened;
 }
 
 async function open(folder: string, extraLayouts: string[] = [], campaignId = CAMPAIGN) {
@@ -116,6 +130,7 @@ async function openCatalogWorld(device?: string): Promise<CatalogWorld> {
     campaigns: sqliteCampaigns,
     newId: newFolder,
     openStore: openCampaign,
+    openExisting: openSqliteStore,
   };
 }
 
@@ -128,6 +143,7 @@ const recoveryWorld: RecoveryWorld = {
   campaigns: sqliteCampaigns,
   newId: newFolder,
   openStore: openCampaign,
+  openExisting: openSqliteStore,
   open: () => openSqliteDevice(),
   recovery: sqliteRecovery,
   damage: (notes, archived) => {
@@ -216,8 +232,30 @@ const scenarios: Record<string, () => Promise<void>> = {
 
   'only a UUID can name a campaign folder': async () => {
     for (const name of ['', '..', '../escape', '/tmp', 'campaign']) {
-      await rejects(openSqliteStore(CAMPAIGN, { folder: name }), `opening "${name}"`);
+      await rejects(createSqliteStore(CAMPAIGN, { folder: name }), `creating "${name}"`);
+      const { status } = await openSqliteStore(CAMPAIGN, { folder: name });
+      equal(status, 'missing', `opening "${name}"`);
     }
+  },
+
+  'a second opening of an open campaign never closes it': async () => {
+    const { folder, store } = await prepare();
+    const second = await openSqliteStore(CAMPAIGN, { folder });
+    if (!('campaign' in second)) throw new Error(`it is ${second.status}`);
+    await second.campaign.close();
+    equal(await body(store), 'second', 'reading with the first one');
+    await store.close();
+  },
+
+  'a short look by another copy only delays opening': async () => {
+    const { folder, store } = await prepare();
+    await store.close();
+    await invoke('test_look_elsewhere', { campaign: folder, millis: 300 });
+    const opened = await openSqliteStore(CAMPAIGN, { folder });
+    if (!('campaign' in opened)) throw new Error(`it is ${opened.status}`);
+    await opened.campaign.close();
+    await invoke('test_look_elsewhere', { campaign: folder, millis: 3000 });
+    equal((await openSqliteStore(CAMPAIGN, { folder })).status, 'in-use', 'a long look');
   },
 
   'of two simultaneous edits, one is saved and the other is a conflict': async () => {
@@ -383,6 +421,30 @@ const modes: Record<string, () => Promise<unknown>> = {
     // Every copy still has it open here, so they really share it.
     await invoke('test_wait_for_others', { copies: 6 });
     return result;
+  },
+
+  /** Leaves a listed campaign, closed. */
+  async 'prepare-campaign'() {
+    const world = await openCatalogWorld();
+    await (await create(world, RESTARTED, 'Here')).close();
+    return {};
+  },
+
+  /** The runner can stop the app partway, change the files and let it go on. */
+  async 'open-campaign'() {
+    const { status } = await openListed(await openCatalogWorld(), RESTARTED);
+    return { status };
+  },
+
+  async 'hold-campaign'() {
+    const { status } = await openListed(await openCatalogWorld(), RESTARTED);
+    equal(status, 'open', 'the result');
+    await log('open');
+    await new Promise(() => undefined);
+  },
+
+  async 'list-campaigns'() {
+    return { entries: await (await openCatalogWorld()).device.entries() };
   },
 
   /** Several copies of the app do this at once. */

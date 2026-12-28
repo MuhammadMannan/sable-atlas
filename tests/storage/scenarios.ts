@@ -5,7 +5,10 @@ import {
   openDatabase,
   type Migration,
 } from '../../apps/client/src/platform/indexeddb/database';
-import { openIndexedDbStore } from '../../apps/client/src/platform/indexeddb/store';
+import {
+  createIndexedDbStore,
+  openIndexedDbStore,
+} from '../../apps/client/src/platform/indexeddb/store';
 import { body, CAMPAIGN, edit, equal, rejects } from './helpers';
 
 let databases = 0;
@@ -29,9 +32,22 @@ export async function open({
   name = 'main',
   steps = migrations,
 } = {}) {
-  const opened = await openIndexedDbStore(campaignId, { name, steps });
+  const created = await createIndexedDbStore(campaignId, { name, steps });
+  if (created.status === 'created') return created.store;
+  if (created.status !== 'exists') throw new Error(`not created: ${created.status}`);
+  const opened = await openAndCheck({ campaignId, name, steps });
   if (opened.status !== 'open') throw new Error(`could not open: ${opened.status}`);
   return opened.store;
+}
+
+/** Opens and checks a database that must already exist, as the catalog does. */
+export async function openAndCheck({
+  campaignId = CAMPAIGN,
+  name = 'main',
+  steps = migrations,
+} = {}) {
+  const opened = await openIndexedDbStore(campaignId, { name, steps });
+  return 'campaign' in opened ? opened.campaign.check() : opened;
 }
 
 const originalPut = Reflect.get(IDBObjectStorePrototype(), 'put') as (
@@ -127,8 +143,8 @@ export const scenarios: Record<string, () => Promise<void>> = {
   },
 
   'uses a separate database for each campaign': async () => {
-    const [a, b] = [await openIndexedDbStore('a'), await openIndexedDbStore('b')];
-    if (a.status !== 'open' || b.status !== 'open') throw new Error('could not open');
+    const [a, b] = [await createIndexedDbStore('a'), await createIndexedDbStore('b')];
+    if (a.status !== 'created' || b.status !== 'created') throw new Error('not created');
     const created = edit('only in a');
     for (const op of created.ops) {
       if ('value' in op && 'campaignId' in op.value) op.value.campaignId = 'a';

@@ -16,6 +16,7 @@ import {
   stopBuilding,
   type CreationStage,
 } from './device';
+import { openIndexedDbStore } from '../../apps/client/src/platform/indexeddb/store';
 import { equal, rejects } from './helpers';
 import {
   expectDamaged,
@@ -34,6 +35,7 @@ const world: RecoveryWorld = {
   campaigns: indexedDbCampaigns,
   newId: () => crypto.randomUUID(),
   openStore: openCampaign,
+  openExisting: openIndexedDbStore,
   open: () => openIndexedDbDevice(),
   recovery: indexedDbRecovery(),
   damage: (notes, archived) =>

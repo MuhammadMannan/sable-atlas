@@ -18,13 +18,23 @@ import type {
   StoragePort,
   StoredChange,
   StoredRecord,
+  UncheckedCampaign,
   Writes,
 } from '@sable/core';
 import { invoke } from '@tauri-apps/api/core';
 
 // These match the Rust types in apps/desktop/src-tauri/src/storage/campaign.rs.
 type OpenStatus =
-  'open' | 'migrated' | 'migration-failed' | 'newer-version' | 'corrupt' | 'in-use';
+  | 'open'
+  | 'already-open'
+  | 'migrated'
+  | 'migration-failed'
+  | 'newer-version'
+  | 'corrupt'
+  | 'in-use'
+  | 'missing'
+  | 'empty'
+  | 'exists';
 type Loaded = {
   position: number;
   command: { changeId: string | null } | null;
@@ -34,27 +44,70 @@ type Loaded = {
 /** `finished` is the only one that may be shown as "deleted" (ADR 0011). */
 export type Cleanup = 'finished' | 'database-in-use' | 'file-not-deleted';
 
-type OpenedStore =
-  | { status: 'open'; store: SqliteStore }
+type Opened =
+  | { status: 'unchecked'; campaign: UncheckedCampaign<SqliteStore> }
   /** Nothing was changed, except that a failed migration leaves its backup. */
-  | { status: Exclude<OpenStatus, 'open' | 'migrated'> };
+  | { status: Exclude<OpenStatus, 'open' | 'already-open' | 'migrated' | 'exists'> };
 
+const createCampaign = (folder: string) =>
+  invoke<OpenStatus>('create_campaign', { campaign: folder });
 const openCampaign = (folder: string) =>
   invoke<OpenStatus>('open_campaign', { campaign: folder });
 
-/** Opens a campaign's own folder, creating it if needed. The folder must be a UUID. */
+/**
+ * Creates a campaign's own folder, with nothing in it. Never touches an existing one. The
+ * folder must be a UUID.
+ */
+export async function createSqliteStore(
+  campaignId: string,
+  { folder = campaignId, create = createCampaign } = {},
+): Promise<{ status: 'created'; store: SqliteStore } | { status: 'exists' | 'in-use' }> {
+  const status = await create(folder);
+  if (status === 'open') {
+    return { status: 'created', store: new SqliteStore(campaignId, folder) };
+  }
+  if (status === 'exists' || status === 'in-use') return { status };
+  throw new Error(`The campaign was not created: ${status}.`);
+}
+
+/** Looking at a campaign, for example to repair the list, keeps it locked for a moment. */
+const IN_USE_WAIT_MS = 1000;
+const IN_USE_RETRY_MS = 20;
+
+/**
+ * Opens a campaign's own folder if there is one. Creates nothing.
+ *
+ * SQLite never saves part of a change, so `check` has nothing to repair here. **It doesn't
+ * compare the records with their history** (ADR 0003).
+ */
 export async function openSqliteStore(
   campaignId: string,
   { folder = campaignId, open = openCampaign } = {},
-): Promise<OpenedStore> {
+): Promise<Opened> {
+  const deadline = performance.now() + IN_USE_WAIT_MS;
   let status = await open(folder);
+  // Holds no lock meanwhile, so nobody can wait for this one.
+  while (status === 'in-use' && performance.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, IN_USE_RETRY_MS));
+    status = await open(folder);
+  }
   if (status === 'migrated') {
     const accept = await contentMatchesHistory(folder).catch(() => false);
     status = await invoke<OpenStatus>('finish_migration', { campaign: folder, accept });
   }
   if (status === 'migrated') throw new Error('The migration was never finished.');
-  if (status !== 'open') return { status };
-  return { status, store: new SqliteStore(campaignId, folder) };
+  if (status === 'exists') throw new Error('This was not a creation.');
+  if (status !== 'open' && status !== 'already-open') return { status };
+  const store = new SqliteStore(campaignId, folder);
+  // Rust has one connection for each campaign, so closing it would end the other opening too.
+  const ownsConnection = status === 'open';
+  return {
+    status: 'unchecked',
+    campaign: {
+      check: () => Promise.resolve({ status: 'open', store, repaired: false }),
+      close: () => (ownsConnection ? store.close() : Promise.resolve()),
+    },
+  };
 }
 
 /**

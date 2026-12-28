@@ -28,7 +28,11 @@ fn layouts(extra: &[&str]) -> Vec<String> {
 }
 
 fn open(folder: &Folder, extra: &[&str]) -> (OpenStatus, Option<Campaign>) {
-    Campaign::open(&folder.0, layouts(extra)).unwrap()
+    let mode = match folder.0.join(DATABASE).exists() {
+        true => Mode::Existing,
+        false => Mode::Create,
+    };
+    Campaign::open(&folder.0, layouts(extra), mode).unwrap()
 }
 
 fn writes(position: i64, text: &str) -> Writes {
@@ -80,6 +84,69 @@ fn every_required_setting_is_on() {
     assert_eq!(setting("temp_store"), 2, "MEMORY");
     assert_eq!(setting("fullfsync"), 1);
     assert_eq!(setting("checkpoint_fullfsync"), 1);
+}
+
+fn open_existing(folder: &Folder) -> OpenStatus {
+    Campaign::open(&folder.0, layouts(&[]), Mode::Existing)
+        .unwrap()
+        .0
+}
+
+fn names(folder: &Folder) -> Vec<String> {
+    let entries = fs::read_dir(&folder.0).unwrap();
+    let mut names: Vec<_> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn opening_never_creates_a_campaign() {
+    let folder = Folder::new("unknown");
+    assert_eq!(open_existing(&folder), OpenStatus::Missing);
+    assert!(!folder.0.exists());
+    fs::create_dir(&folder.0).unwrap();
+    assert_eq!(open_existing(&folder), OpenStatus::Missing);
+    assert!(names(&folder).is_empty(), "an empty folder got a file");
+    // What stays if only the database disappears.
+    File::create(folder.0.join(LOCK)).unwrap();
+    assert_eq!(open_existing(&folder), OpenStatus::Missing);
+    assert_eq!(names(&folder), [LOCK]);
+}
+
+#[test]
+fn creating_never_touches_an_existing_campaign() {
+    let folder = with_content("exists");
+    let before = fs::read(folder.0.join(DATABASE)).unwrap();
+    let create = || Campaign::open(&folder.0, layouts(&[]), Mode::Create).unwrap();
+    assert_eq!(create().0, OpenStatus::Exists);
+    assert!(fs::read(folder.0.join(DATABASE)).unwrap() == before);
+    // Not even what a crash left before anything was written.
+    File::create(folder.0.join(DATABASE)).unwrap();
+    assert_eq!(create().0, OpenStatus::Exists);
+    assert_eq!(fs::metadata(folder.0.join(DATABASE)).unwrap().len(), 0);
+}
+
+#[test]
+fn a_database_without_a_campaign_is_empty_and_stays_as_it_is() {
+    let folder = Folder::new("empty");
+    drop(open(&folder, &[]));
+    let path = folder.0.join(DATABASE);
+    let before = fs::read(&path).unwrap();
+    assert_eq!(open_existing(&folder), OpenStatus::Empty);
+    assert!(fs::read(&path).unwrap() == before);
+    for unfinished in ["", "PRAGMA journal_mode = WAL"] {
+        fs::remove_file(&path).unwrap();
+        File::create(&path).unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(unfinished)
+            .unwrap();
+        let before = fs::read(&path).unwrap();
+        assert_eq!(open_existing(&folder), OpenStatus::Empty);
+        assert!(fs::read(&path).unwrap() == before, "{unfinished}");
+    }
 }
 
 #[test]
@@ -180,7 +247,14 @@ fn no_migration_starts_without_a_backup() {
     let before = fs::read(folder.0.join(DATABASE)).unwrap();
     // A file where the backup folder should be.
     fs::write(folder.0.join(BACKUPS), "").unwrap();
-    assert!(Campaign::open(&folder.0, layouts(&["DELETE FROM records;"])).is_err());
+    assert!(
+        Campaign::open(
+            &folder.0,
+            layouts(&["DELETE FROM records;"]),
+            Mode::Existing
+        )
+        .is_err()
+    );
     assert!(!folder.0.join(MIGRATION_COPY).exists());
     assert!(fs::read(folder.0.join(DATABASE)).unwrap() == before);
 }

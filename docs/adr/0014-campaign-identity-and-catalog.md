@@ -1,6 +1,6 @@
 # 0014: Campaign identity and the campaign catalog
 
-Status: accepted, 2026-12-25. **The device database, the campaign catalog and recovery (Phase 1B.3b) are built, but nothing in the app uses them yet.** Archiving and everything else here are documented only ([plan](../phase-1-plan.md)).
+Status: accepted, 2026-12-25. **The device database, the campaign catalog and recovery (Phase 1B.3b), and safe opening (Phase 1B.4a) are built, but nothing in the app uses them yet.** Archiving and everything else here are documented only ([plan](../phase-1-plan.md)).
 
 ## Context
 
@@ -75,7 +75,7 @@ Both platforms have the same four tables at layout 1:
 | `notes`        | Campaign ID, which member this device is, and when it was last opened                                              |
 | `archived`     | Campaign ID, member and date. An empty member means the whole installation, until members can be told apart safely |
 
-Only `installation` and `catalog` are used so far.
+`archived` isn't used so far. A note is read and saved only while holding its campaign's update lock, and stays when the campaign leaves the catalog.
 
 ### Which database is current
 
@@ -120,15 +120,17 @@ The first database and a recovered one are made in the same order, while holding
 
 ### Locks
 
-All locks are taken in this order, which prevents deadlocks. On desktop they are locks on empty files that are never deleted. In the browser they are Web Locks.
+The first three locks are always taken in this order. The two for campaigns are explained below the table. On desktop they are locks on empty files that are never deleted. In the browser they are Web Locks.
 
-| Lock                | Kind                                              | Taken                                                               | Released                                                     | If someone else has it                                          |
-| ------------------- | ------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------- |
-| **Setup**           | Exclusive                                         | Before looking for the database                                     | Once it is open, or refused. Recovery keeps it until the end | Wait up to 5 seconds, then report `busy`                        |
-| **Lifetime**        | Shared                                            | Before the setup lock is released                                   | When the database closes                                     | Report `being-recovered` at once                                |
-| **Recovery**        | The lifetime lock, exclusive                      | After the setup lock, with the app's own database closed            | When recovery ends                                           | Refuse at once, and ask for other windows to be closed          |
-| **Campaign update** | Exclusive, one per campaign, in the device folder | Before a marker is saved in the catalog, and while a campaign opens | After the new details are copied                             | An edit waits up to 5 seconds, then is refused. Repair skips it |
-| **Open campaign**   | Exclusive, `campaign.lock`, desktop only          | When a campaign opens ([ADR 0003](0003-local-storage.md))           | When it closes                                               | Report `in-use` at once                                         |
+| Lock                | Kind                                              | Taken                                                                            | Released                                                     | If someone else has it                                                              |
+| ------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
+| **Setup**           | Exclusive                                         | Before looking for the database                                                  | Once it is open, or refused. Recovery keeps it until the end | Wait up to 5 seconds, then report `busy`                                            |
+| **Lifetime**        | Shared                                            | Before the setup lock is released                                                | When the database closes                                     | Report `being-recovered` at once                                                    |
+| **Recovery**        | The lifetime lock, exclusive                      | After the setup lock, with the app's own database closed                         | When recovery ends                                           | Refuse at once, and ask for other windows to be closed                              |
+| **Campaign update** | Exclusive, one per campaign, in the device folder | Before a marker is saved in the catalog, and while an opened campaign is checked | After the new details are copied                             | An edit waits up to 5 seconds, then is refused. Repair skips it                     |
+| **Open campaign**   | Exclusive, `campaign.lock`, desktop only          | When a campaign opens ([ADR 0003](0003-local-storage.md))                        | When it closes                                               | Opening tries for up to a second, then reports `in-use`. Looking reports it at once |
+
+**Opening a campaign takes the open campaign lock first, then the update lock.** The update lock leaves a file on desktop, so taking it first would leave one for every unknown ID. Creating and list repair take them the other way round. That can't deadlock, because **nobody waits for the open campaign lock while holding the update lock**: those get `in-use` at once. Opening waits for `campaign.lock` only while it holds nothing, and if it can't get the update lock within 5 seconds, it closes what it opened and reports `busy`. **No lock file is ever deleted,** because two processes could then each lock a file of their own.
 
 | Situation                  | What happens                                                                                                                                                                                      |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -195,27 +197,36 @@ The rules are in `Catalog` in `packages/core/src/device/catalog.ts`, the same fo
 - **Creating:** note the campaign ID as "creating", save the whole campaign in one commit, then fill in the entry. An ID that is listed or already has a database is refused, even if its campaign is missing.
 - **Changing a name or cover:** mark the entry "needs checking", save the campaign, then copy what was saved and clear the mark.
 - **After a crash,** unfinished and marked entries are read again from their campaign. An entry whose campaign was never saved is dropped.
-- Opening a campaign compares revisions and repairs its entry.
+- **Opening:** look for the campaign and open it without creating anything, then take its update lock, check and if certain repair its content ([ADR 0003](0003-local-storage.md)), and correct its entry. An unknown campaign leaves nothing behind, and a listed one that is gone keeps its entry.
 - **The campaign's update lock is held from the mark until the copy.** A lock for the copy alone would let another tab clear a mark just before a crash. An entry can only be written by whoever holds the lock.
 - **The mark survives a crash, and the lock doesn't.** Repair therefore handles every entry that is marked but not locked. It can be stopped and repeated at any point.
 - If the mark can't be saved, the campaign isn't changed.
 - A failed catalog update never makes a saved change look failed.
 
-The campaign's own record has its name and cover in one section, `profile`. A description has a section of its own. Both are visible only to the DM unless shared, and sharing `profile` shares the name and cover together. So far the catalog only reads `profile`. Phase 1B.4 writes both sections when it creates a campaign, and until then a campaign may have no name.
+The campaign's own record has its name and cover in one section, `profile`. A description has a section of its own. Both are visible only to the DM unless shared, and sharing `profile` shares the name and cover together.
+
+| Section of the campaign's record | Content                                                                    |
+| -------------------------------- | -------------------------------------------------------------------------- |
+| `profile`                        | `name`: required, 100 characters at most. `cover`: a built-in picture's ID |
+| `description`                    | `text`                                                                     |
+| `ruleset`                        | `label`: free text, or nothing. The app doesn't use it yet                 |
+
+`createCampaign` writes all three, DM only, in the same change as the campaign and its DM.
 
 ### Looking at a campaign
 
 Looking never creates, migrates or changes a campaign. The result is worked out each time and never saved:
 
-| Result                           | Meaning                                                                                       |
-| -------------------------------- | --------------------------------------------------------------------------------------------- |
-| `found`                          | Its name, cover and revisions                                                                 |
-| `missing`                        | There is no database                                                                          |
-| `empty`                          | There is a database, but no campaign was ever saved in it                                     |
-| `copy`                           | It holds another campaign                                                                     |
-| `damaged`                        | It can't be read, or its own record is gone                                                   |
-| `newer-version`, `older-version` | Another layout. An older one would have to be migrated first                                  |
-| `in-use`                         | Desktop only: it is open in this or another copy of the app, or another copy is looking at it |
+| Result                           | Meaning                                                                                                                                                     |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `found`                          | Its name, cover and revisions                                                                                                                               |
+| `missing`                        | There is no database                                                                                                                                        |
+| `empty`                          | There is a database, but no campaign was ever saved in it: no records and no history                                                                        |
+| `copy`                           | It holds another campaign                                                                                                                                   |
+| `damaged`                        | It can't be read, or on desktop its own record is gone                                                                                                      |
+| `inconsistent`                   | Browser only: its own record is missing or doesn't match its history. It stays listed and marked, because only opening finds out whether it can be repaired |
+| `newer-version`, `older-version` | Another layout. An older one would have to be migrated first                                                                                                |
+| `in-use`                         | Desktop only: it is open in this or another copy of the app, or another copy is looking at it                                                               |
 
 - **On desktop** the database is opened read-only, and closing never moves the log. SQLite's `immutable` mode isn't used, because it ignores changes that are still in the log after a crash. SQLite may leave an empty log and a shared-memory file beside the database, as in "Damaged databases". While looking, the app holds `campaign.lock` shared.
 - **In the browser** the database is opened without a version, and the step that would create it is canceled.
@@ -223,7 +234,7 @@ Looking never creates, migrates or changes a campaign. The result is worked out 
 
 ### Missing, copied and damaged campaigns
 
-- A missing database keeps its entry, and the list shows it as missing. Only an entry that never had details is dropped, because its campaign was never saved. If the campaigns can't be listed, none is called missing. **Nothing creates an empty replacement:** the app checks that a campaign exists before opening it, because opening one creates it.
+- A missing database keeps its entry, and the list shows it as missing. Only an entry that never had details is dropped, because its campaign was never saved. If the campaigns can't be listed, none is called missing. **Nothing creates an empty replacement:** opening a campaign can't create one.
 - A folder whose name doesn't match the campaign inside is reported as a copy and not opened.
 - A damaged, busy or newer campaign keeps its entry and shows why.
 

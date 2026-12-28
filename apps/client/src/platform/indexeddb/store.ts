@@ -12,6 +12,7 @@ import type {
   Command,
   CommitResult,
   Decision,
+  Inconsistent,
   IndexedQuery,
   ReceiveResult,
   Scope,
@@ -20,65 +21,114 @@ import type {
   StoragePort,
   StoredChange,
   StoredRecord,
+  UncheckedCampaign,
   Writes,
 } from '@sable/core';
-import { inconsistentRecords, migrations, openDatabase } from './database';
+import {
+  historyIsIndexed,
+  inconsistentRecords,
+  migrations,
+  openDatabase,
+} from './database';
 import type { ChangeRow, OpenedDatabase } from './database';
 import { abort, completed, done, queueWrites } from './requests';
 
-type OpenedStore =
-  /** `repaired` means that the last change was only partly saved, and was finished now. */
-  | { status: 'open'; store: IndexedDbStore; repaired: boolean }
-  /** Records differ from their history, and it isn't certain why. Nothing was changed. */
-  | { status: 'inconsistent' }
-  | Exclude<OpenedDatabase, { status: 'open' }>;
-
-/** A record that a write needs differs from its history. Nothing was saved. */
-export class InconsistentContent extends Error {}
+type OpenFailure<Not extends string> = Exclude<
+  OpenedDatabase,
+  { status: 'open' } | { status: Not }
+>;
+type Created = { status: 'created'; store: IndexedDbStore } | OpenFailure<'missing'>;
+type Opened =
+  | { status: 'unchecked'; campaign: UncheckedCampaign<IndexedDbStore> }
+  | OpenFailure<'exists'>;
 
 export const CAMPAIGN_PREFIX = 'sable-campaign-';
 const databaseName = (campaignId: string) => `${CAMPAIGN_PREFIX}${campaignId}`;
+const CAMPAIGN_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-/**
- * Opens a campaign's own database, creating it if it doesn't exist. Every record is compared
- * with its history first.
- */
-export async function openIndexedDbStore(
+/** Creates a campaign's own database, with nothing in it. Never touches an existing one. */
+export async function createIndexedDbStore(
   campaignId: string,
   { name = databaseName(campaignId), steps = migrations } = {},
-): Promise<OpenedStore> {
-  const opened = await openDatabase(name, steps);
+): Promise<Created> {
+  const opened = await openDatabase(name, steps, undefined, 'create');
+  if (opened.status === 'missing') throw new Error('A new database was never created.');
   if (opened.status !== 'open') return opened;
-  const { database } = opened;
-  try {
-    const content = await settle(database, campaignId);
-    if (content === 'inconsistent') {
-      database.close();
-      return { status: 'inconsistent' };
-    }
-    const store = new IndexedDbStore(campaignId, database);
-    return { status: 'open', store, repaired: content === 'repaired' };
-  } catch (error) {
-    database.close();
-    throw error;
-  }
+  return { status: 'created', store: new IndexedDbStore(campaignId, opened.database) };
+}
+
+/** Opens a campaign's own database if there is one. Creates nothing, and checks nothing yet. */
+export async function openIndexedDbStore(
+  campaignId: string,
+  { name, steps = migrations }: { name?: string; steps?: typeof migrations } = {},
+): Promise<Opened> {
+  if (name === undefined && !CAMPAIGN_ID.test(campaignId)) return { status: 'missing' };
+  const wanted = name ?? databaseName(campaignId);
+  // Just looking at the names can't leave anything behind, even if the page closes now.
+  const found = (await indexedDB.databases()).some((item) => item.name === wanted);
+  if (!found) return { status: 'missing' };
+  // It may be gone by now, and is not created then either.
+  const opened = await openDatabase(wanted, steps, undefined, 'existing');
+  if (opened.status === 'exists') throw new Error('This was not a creation.');
+  if (opened.status !== 'open') return opened;
+  return { status: 'unchecked', campaign: unchecked(campaignId, opened.database) };
+}
+
+function unchecked(
+  campaignId: string,
+  database: IDBDatabase,
+): UncheckedCampaign<IndexedDbStore> {
+  let store: IndexedDbStore | undefined;
+  const close = () => {
+    if (store) store.close();
+    else database.close();
+    return Promise.resolve();
+  };
+  return {
+    async check() {
+      const content = await settle(database, campaignId);
+      if (content === 'inconsistent' || content === 'empty') {
+        await close();
+        return { status: content };
+      }
+      store = new IndexedDbStore(campaignId, database);
+      return { status: 'open', store, repaired: content === 'repaired' };
+    },
+    close,
+  };
 }
 
 const STORES = ['records', 'changes', 'commands'];
+
+/** What a whole campaign looks like. `wrong` lists the records that differ from it. */
+async function examine(transaction: IDBTransaction) {
+  const [records, changes] = await Promise.all(
+    ['records', 'changes'].map((name) => done(transaction.objectStore(name).count())),
+  );
+  return {
+    isEmpty: records === 0 && changes === 0,
+    isOnlyChange: changes === 1,
+    isIndexed: await historyIsIndexed(transaction),
+    wrong: await inconsistentRecords(transaction),
+  };
+}
 
 /** Finishes a change that was only partly saved, if that is certain to be all that's wrong. */
 async function settle(
   database: IDBDatabase,
   campaignId: string,
-): Promise<'consistent' | 'repaired' | 'inconsistent'> {
-  const found = await inconsistentRecords(database.transaction(STORES));
-  if (found.length === 0) return 'consistent';
+): Promise<'empty' | 'consistent' | 'repaired' | 'inconsistent'> {
+  const found = await examine(database.transaction(STORES));
+  if (found.isEmpty) return 'empty';
+  if (!found.isIndexed) return 'inconsistent';
+  if (found.wrong.length === 0) return 'consistent';
 
   const transaction = database.transaction(STORES, 'readwrite', { durability: 'strict' });
   const end = completed(transaction);
   end.catch(() => undefined);
-  // Again, because another tab may have repaired it since.
-  const wrong = await inconsistentRecords(transaction);
+  // Again, because an older tab may have changed it since.
+  const { isIndexed, isOnlyChange, wrong } = await examine(transaction);
+  if (!isIndexed) return 'inconsistent';
   if (wrong.length === 0) return 'consistent';
   const changes = transaction.objectStore('changes');
   const last = (await done(changes.openCursor(null, 'prev')))?.value as
@@ -87,13 +137,25 @@ async function settle(
   // Refuses a change with erased content.
   const read = readChangeSet(last.change, campaignId);
   if ('reason' in read) return 'inconsistent';
+  if (isOnlyChange) {
+    const commands = await done(transaction.objectStore('commands').getAllKeys());
+    const { command } = stateNeededFor(read.change);
+    if (commands.some((key) => key !== command)) return 'inconsistent';
+  }
   const { state } = await load(transaction, read.change);
-  const writes = finishChange(state, read.change, campaignId);
+  const writes = finishChange(state, read.change, campaignId, isOnlyChange);
   if (!writes) return 'inconsistent';
   await queueWrites(transaction, () => {
     // Its place in the history is already saved.
     save(transaction, { ...writes, history: [] }, new Map());
   });
+  // All of it once more, before any of it is kept.
+  const after = await examine(transaction);
+  if (!after.isIndexed || after.wrong.length > 0) {
+    abort(transaction);
+    await end.catch(() => undefined);
+    return 'inconsistent';
+  }
   await end;
   return 'repaired';
 }
@@ -174,7 +236,9 @@ class IndexedDbStore implements StoragePort {
   private async write<Result>(
     input: ChangeSet,
     decide: (state: State, change: ChangeSet, campaignId: string) => Decision<Result>,
-  ): Promise<Result | StorageFull | { status: 'invalid'; reason: string }> {
+  ): Promise<
+    Result | StorageFull | Inconsistent | { status: 'invalid'; reason: string }
+  > {
     const read = readChangeSet(input, this.campaignId);
     if ('reason' in read) return { status: 'invalid', reason: read.reason };
 
@@ -187,7 +251,8 @@ class IndexedDbStore implements StoragePort {
       const { state, rows, consistent } = await load(transaction, read.change);
       // Before deciding, so that nothing is called saved that isn't in the record.
       if (!consistent) {
-        throw new InconsistentContent('A record no longer matches its history.');
+        await end;
+        return { status: 'inconsistent' };
       }
       decision = decide(state, read.change, this.campaignId);
       const { writes } = decision;

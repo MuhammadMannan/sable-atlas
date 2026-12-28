@@ -9,7 +9,9 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 
-use super::campaign::{DATABASE, LOCK, Result, WAIT_FOR_OTHERS, is_corrupt, layout_version};
+use super::campaign::{
+    DATABASE, LOCK, Result, WAIT_FOR_OTHERS, is_corrupt, is_empty, layout_version,
+};
 use super::commands::is_uuid;
 
 #[derive(Serialize, Default)]
@@ -114,11 +116,12 @@ fn read(connection: &Connection, campaign_id: &str, layouts: usize) -> Result<In
         return Ok(Inspection::OlderVersion);
     }
     let tables: i64 = connection.query_row(
-        "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'records'",
+        "SELECT count(*) FROM sqlite_schema WHERE type = 'table'
+             AND name IN ('records', 'changes')",
         [],
         |row| row.get(0),
     )?;
-    if tables == 0 {
+    if tables < 2 {
         return Ok(Inspection::Damaged);
     }
     let mut statement =
@@ -126,11 +129,10 @@ fn read(connection: &Connection, campaign_id: &str, layouts: usize) -> Result<In
     let records = statement
         .query_map([campaign_id], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    let is_empty =
-        connection.query_row("SELECT NOT EXISTS (SELECT 1 FROM records)", [], |row| {
-            row.get(0)
-        })?;
-    Ok(Inspection::Read { records, is_empty })
+    Ok(Inspection::Read {
+        records,
+        is_empty: is_empty(connection)?,
+    })
 }
 
 #[cfg(test)]

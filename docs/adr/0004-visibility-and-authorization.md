@@ -43,14 +43,15 @@ Every read and write goes through one trusted gateway, and authorization runs in
 - **When rights change midway.** Each command's change set checks the revisions of the member record and its role. If they changed, nothing is saved and the gateway decides again. Reads take the role and the records from the same moment.
 - **Retries** are authorized before the store is asked. The role is read once more before answering "already saved", because the store doesn't compare checks for a retry.
 - **One answer for every refusal.** `refused` means not allowed, not there, a reused command ID or an erased one. Malformed requests get a reason that never depends on stored data. Unexpected errors go to the app's own log, and the caller only gets `failed`.
+- **`inconsistent` is only for someone who may make the change.** It means that a stored record doesn't match its history, so nothing was saved ([ADR 0003](0003-local-storage.md)). Permission is checked first, so everyone else still gets `refused`.
 - **Conflicts are for the DM.** Only a DM is told which versions are current.
 - **Access can't be changed by accident.** Only `set-access` changes a role. No command deletes a member or the campaign's record, and nobody changes their own role, so a campaign always has a DM.
-- **The first DM** is written by `createCampaign`, which trusted code calls directly. It works once for each campaign.
+- **The first DM** is written by `createCampaign`, which trusted code calls directly. It works once for each campaign. It writes the campaign, its name and cover, description and ruleset, and the DM's member record in one change, all visible only to the DM.
 - **What players receive:** the record's ID and type, and the key and data of each section they may see, sorted by ID and key. A record with no visible section looks missing. So does one with an unknown type or a newer schema version.
 - **Section data is passed on whole.** Until record types define their content, the gateway can't check inside it. **A link or relationship in a visible section would still reveal a hidden record's ID.** The link filter in [ADR 0012](0012-text-and-links.md) must exist before any player reads a real campaign.
 - **No event feed yet.** The gateway has no way to subscribe, so nothing can leak through one.
 
-**The gateway is the only way in by agreement, not by force.** Code in the same webview can still open a store or call the desktop storage commands directly. Phase 1 accepts this, as described above. The app must create the gateway in one place and give screens only a session.
+**The gateway is the only way in by agreement, not by force.** Code in the same webview can still open a store or call the desktop storage commands directly. Phase 1 accepts this, as described above. The app must create the gateway in one place and give screens only a session. **That place is planned for Phase 1B.4b and isn't built.** Until links are filtered, it may open sessions only for a DM. It must also stop all saving in a window once a campaign there turned out to be `inconsistent`.
 
 ## Required test
 

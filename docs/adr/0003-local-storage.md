@@ -102,7 +102,7 @@ interface AssetPort {
 ## Details settled in PR 4
 
 - **Deciding without an open transaction.** The rules run in the webview and Rust owns the database, so no transaction stays open between them. Rust gives the position of the newest change along with the data. It saves only if that position is still the newest, checked inside the write transaction. Otherwise the store loads and decides again.
-- **Narrow commands.** The webview can open, read, save and finish a deletion, but can't send SQL or a path. A campaign's folder name must be a lowercase UUID.
+- **Narrow commands.** The webview can create, open, read, save and finish a deletion, but can't send SQL or a path. A campaign's folder name must be a lowercase UUID.
 - **Rust doesn't interpret content.** It stores records and changes as JSON, with their IDs and record type in columns for lookups.
 - **SQLite is built into the app,** so every system runs the same version.
 - **Desktop migrations** follow the rule above. Rust backs up to `backups/before-layout-<version>.db` and checks that file, migrates a copy, and lets the webview compare every record with its history. Only then does the copy replace the original, in one step. **If the backup fails, the migration doesn't start.** These backups aren't deleted automatically yet.
@@ -111,6 +111,19 @@ interface AssetPort {
 - **Damaged and newer databases** are reported and not changed. Reading a newer one can leave an empty log file beside it.
 
 **Not verified:** sudden power loss, and how long a large campaign takes to open. The tests kill the app, but the system keeps running, and opening a campaign checks its whole database.
+
+## Creating and opening are separate
+
+Settled in Phase 1B.4a.
+
+- **Opening never creates anything.** A campaign that doesn't exist, or an ID that isn't a lowercase UUID, gives `missing` and leaves no database, folder or lock file.
+- **Creating never touches an existing database.** It then reports `exists`, even if that database is empty.
+- A database without records and history is `empty`. Opening reports that and leaves it as it is.
+- The browser looks at the names of the databases first. If the database is gone by the time it is opened, the step that would create it is canceled.
+- On desktop, Rust looks for the database file, takes `campaign.lock` without creating the folder, looks again, and opens SQLite without permission to create a file. **Known exception:** if someone copied a campaign folder by hand without its `campaign.lock`, and its database disappears at exactly that moment, an empty `campaign.lock` can stay in the folder.
+- On desktop, another copy of the app may hold `campaign.lock` for a moment while it looks at the campaign. Opening therefore tries again for up to a second before it reports `in-use`.
+
+The order in which the locks are taken is in [ADR 0014](0014-campaign-identity-and-catalog.md).
 
 ## Browser backups before a migration
 
@@ -157,10 +170,13 @@ Found on 2026-12-28 in Firefox 162, after a storage test failed in CI. **If a pa
 - **Writes that belong together are queued at once, inside a request's own event,** where Firefox cancels the transaction instead. `queueWrites` in `requests.ts` does this for the campaign, catalog, device and backup databases. Every IndexedDB transaction with more than one write must use it, and nothing in it may wait. The one exception is the device's completion marker, whose two writes only make the browser save the marker, and mean nothing themselves.
 - **This doesn't make two databases atomic.** Marks and completion markers still do that work.
 
-**Noticing.** A store compares records with their history:
+**Noticing.** The browser store compares records and history in both directions:
 
+- **Each record must be what its history says,** and each change in the history must have its records. A missing record is noticed because the changes that wrote it are still there.
+- **Each change must be listed under exactly the records it wrote.** Everything else finds a record's history through that list. Only opening and migrations check this, because it means reading the whole history.
 - **When a campaign opens:** all of them. A half save is always the last change at first, but later edits to other records can follow it, so looking at only the last change isn't enough. 1,000 records with 20,000 changes took 0.6 to 0.9 seconds in the three browsers on one Mac.
-- **Before each save, and before calling a retry "already saved":** only the records that the change writes to or relies on. If one is wrong, the save is rejected and nothing changes.
+- **Before each save, and before calling a retry "already saved":** only the records that the change writes to or relies on, in both directions. If one is wrong, the answer is `inconsistent` and nothing changes. Through the gateway, only someone who may make that change gets this answer ([ADR 0004](0004-visibility-and-authorization.md)).
+- **A deleted record isn't a missing one.** Deleted and erased records stay as marked rows, so a record that has a history but no row is always damage. **Any feature that removes rows must change this check first.**
 - Erased content without the erasure that erased it counts as wrong. This is how a permanent deletion that stopped early is noticed.
 
 **Repairing.** A half save is finished when the campaign opens only if all of this is true:
@@ -169,10 +185,31 @@ Found on 2026-12-28 in Firefox 162, after a storage test failed in CI. **If a pa
 2. It is complete in the history and contains no deletion.
 3. Those records are exactly as they were before it, or as it would have left them.
 4. Taking the change back and deciding on it again, with the usual rules, is accepted and gives exactly what is stored already.
+5. After it, all of the campaign passes the whole check again, before any of it is kept.
+
+**A new campaign has nothing older to compare with, so it needs more.** It is finished only if its history has one change, and that change is a whole creation as `createCampaign` writes it:
+
+- the campaign with its name, cover, description and ruleset sections, and one member with the role `dm`, and nothing else
+- made by that member, with valid values, and visible only to the DM
+- no other record or command is stored
+
+Nothing is guessed: a missing DM, role or name is never filled in.
 
 Opening then reports `repaired`. **In every other case, opening reports `inconsistent` and changes nothing.** That includes every half-saved deletion, because a person must decide whether to repeat it. There is no screen for this yet, and no way to open such a campaign.
 
 **Migrations: not fixed.** In a plain test, Firefox kept a half-finished upgrade under the new version number, so the app would take it for finished. The verified backup is made before that and stays. `queueWrites` can't protect a migration that has to read between its writes. Before a second layout, interrupted upgrades need a way to be noticed and recovered from, with tests that close the page at every step in Firefox. **Restoring a backup** has a smaller form of the problem: if the page closes meanwhile, an empty database can stay under the new name, but never part of the content.
+
+### What each platform checks
+
+|                                           | Browser                    | Desktop                                  | In-memory store, only for tests |
+| ----------------------------------------- | -------------------------- | ---------------------------------------- | ------------------------------- |
+| A change is saved whole or not at all     | Yes, with `queueWrites`    | Yes, SQLite guarantees it                | Yes                             |
+| The database is intact                    | The browser's own errors   | SQLite's `quick_check`, on every opening | –                               |
+| Records match their history when opening  | Yes                        | **No.** Only after a migration           | No                              |
+| Records match their history before a save | Yes, those the change uses | **No**                                   | No                              |
+| Can answer `repaired` or `inconsistent`   | Yes                        | **Never**                                | Only when a test makes it       |
+
+**Desktop doesn't notice an intact database whose records differ from their history,** for example after another program changed it. SQLite can't leave one after a crash, which is why the check exists only in the browser.
 
 ## What backups cover today
 

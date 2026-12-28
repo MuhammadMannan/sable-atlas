@@ -46,6 +46,13 @@ import {
   saveAndGetStuck,
 } from './half-saves';
 import {
+  campaignDatabases,
+  lookAndStop,
+  openingScenarios,
+  openTogether,
+  prepareTogether,
+} from './opening';
+import {
   fillStorage,
   openTestDatabase,
   prepare,
@@ -85,10 +92,15 @@ const page = {
       backupScenarios[name] ??
       deviceScenarios[name] ??
       halfSaveScenarios[name] ??
+      openingScenarios[name] ??
       recoveryScenarios[name];
     if (!scenario) throw new Error(`no scenario is called ${name}`);
     await scenario();
   },
+  campaignDatabases,
+  lookAndStop,
+  openTogether,
+  prepareTogether,
   backUpAndGetStuck,
   expectWholeBackup,
   expectWholeSave,

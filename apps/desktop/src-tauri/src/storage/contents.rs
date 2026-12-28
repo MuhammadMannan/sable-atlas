@@ -123,15 +123,17 @@ pub fn salvage_catalog(connection: &Connection) -> Rows<Entry> {
     salvage(connection, columns, &["campaign_id"], entry_from)
 }
 
+pub(super) fn note_from(row: &Row) -> rusqlite::Result<Note> {
+    Ok(Note {
+        campaign_id: row.get(0)?,
+        member_id: row.get(1)?,
+        last_opened: row.get(2)?,
+    })
+}
+
 pub fn salvage_notes(connection: &Connection) -> Rows<Note> {
     let columns = "campaign_id, member_id, last_opened FROM notes";
-    salvage(connection, columns, &["campaign_id"], |row| {
-        Ok(Note {
-            campaign_id: row.get(0)?,
-            member_id: row.get(1)?,
-            last_opened: row.get(2)?,
-        })
-    })
+    salvage(connection, columns, &["campaign_id"], note_from)
 }
 
 pub fn salvage_archived(connection: &Connection) -> Rows<Archived> {

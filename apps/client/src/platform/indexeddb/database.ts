@@ -45,6 +45,10 @@ export const migrations: readonly Migration[] = [
 
 export type OpenedDatabase =
   | { status: 'open'; database: IDBDatabase }
+  /** There is none, and it was only to be opened. */
+  | { status: 'missing' }
+  /** There is one, and it was only to be created. */
+  | { status: 'exists' }
   /** A newer version of the app wrote it. It wasn't changed. */
   | { status: 'newer-version' }
   /** Another tab still uses the old layout and didn't let go in time. */
@@ -54,10 +58,13 @@ export type OpenedDatabase =
   /** Nothing was changed. The backup stays. */
   | { status: 'migration-failed'; cause: unknown };
 
+/** Whether opening a database may create it, must create it, or never does. */
+export type OpenMode = 'create-if-missing' | 'create' | 'existing';
+
 const BACKUP_ATTEMPTS = 3;
 
 /**
- * Opens a database, creating or migrating it if needed.
+ * Opens a database, creating it as far as `mode` allows, and migrating it if needed.
  *
  * An older database is backed up first (ADR 0003). No transaction covers both databases, so
  * the upgrade begins by comparing the original with what was backed up.
@@ -66,14 +73,15 @@ export async function openDatabase(
   name: string,
   steps: readonly Migration[] = migrations,
   check: ContentCheck = checkContent,
+  mode: OpenMode = 'create-if-missing',
 ): Promise<OpenedDatabase> {
-  if (!(await isOlder(name, steps.length))) {
-    const opened = await upgrade(name, steps, check);
+  if (mode === 'create' || !(await isOlder(name, steps.length))) {
+    const opened = await upgrade(name, steps, check, mode);
     if (opened.status !== 'not-backed-up') return opened;
   }
   // One tab at a time. The browser frees the lock if the tab closes or crashes.
   return navigator.locks.request(`migrate ${name}`, () =>
-    backUpAndUpgrade(name, steps, check),
+    backUpAndUpgrade(name, steps, check, mode),
   );
 }
 
@@ -88,6 +96,7 @@ async function backUpAndUpgrade(
   name: string,
   steps: readonly Migration[],
   check: ContentCheck,
+  mode: OpenMode,
 ): Promise<OpenedDatabase> {
   for (let attempt = 0; attempt < BACKUP_ATTEMPTS; attempt += 1) {
     let snapshot: Snapshot | undefined;
@@ -100,7 +109,7 @@ async function backUpAndUpgrade(
     } catch (cause) {
       return { status: 'backup-failed', cause };
     }
-    const opened = await upgrade(name, steps, check, snapshot);
+    const opened = await upgrade(name, steps, check, mode, snapshot);
     if (opened.status !== 'not-backed-up') return opened;
     if (snapshot) await removeBackup(snapshot);
   }
@@ -122,6 +131,7 @@ function upgrade(
   name: string,
   steps: readonly Migration[],
   check: ContentCheck,
+  mode: OpenMode,
   snapshot?: Snapshot,
 ): Promise<OpenedDatabase | { status: 'not-backed-up' }> {
   return new Promise((resolve, reject) => {
@@ -131,11 +141,20 @@ function upgrade(
     let abandoned = false;
     let backedUp = true;
     let migrating = false;
+    let creating = false;
+    let refused: 'missing' | 'exists' | undefined;
 
     request.onupgradeneeded = ({ oldVersion }) => {
       const { result: database, transaction } = request;
       if (!transaction) return;
       if (abandoned) {
+        transaction.abort();
+        return;
+      }
+      creating = oldVersion === 0;
+      if (creating ? mode === 'existing' : mode === 'create') {
+        // Ends the request with an error, and leaves everything as it was.
+        refused = creating ? 'missing' : 'exists';
         transaction.abort();
         return;
       }
@@ -182,6 +201,11 @@ function upgrade(
         reject(new Error('A migration waited for something outside its transaction.'));
         return;
       }
+      if (mode === 'create' && !creating) {
+        database.close();
+        resolve({ status: 'exists' });
+        return;
+      }
       // Lets another tab migrate or delete it. Later calls here fail and save nothing.
       database.onversionchange = () => {
         database.close();
@@ -190,7 +214,8 @@ function upgrade(
     };
     request.onerror = () => {
       clearTimeout(timer);
-      if (!backedUp) resolve({ status: 'not-backed-up' });
+      if (refused) resolve({ status: refused });
+      else if (!backedUp) resolve({ status: 'not-backed-up' });
       else if (failure) resolve({ status: 'migration-failed', cause: failure.cause });
       else if (request.error?.name === 'VersionError')
         resolve({ status: 'newer-version' });
@@ -199,14 +224,43 @@ function upgrade(
   });
 }
 
-/** Compares every record with its history, so a faulty migration is never kept. */
+/** Compares records and history in both directions, so a faulty migration is never kept. */
 export async function checkContent(transaction: IDBTransaction): Promise<void> {
-  if ((await inconsistentRecords(transaction)).length > 0) {
+  const isIndexed = await historyIsIndexed(transaction);
+  if (!isIndexed || (await inconsistentRecords(transaction)).length > 0) {
     throw new Error('A record no longer matches its history.');
   }
 }
 
-/** The IDs of records that differ from their history, or are missing. */
+const ROWS_AT_ONCE = 500;
+
+/**
+ * Whether each change is listed under exactly the records it wrote to. Everything else finds
+ * a record's history through that list, so nothing else would notice a change it leaves out.
+ */
+export async function historyIsIndexed(transaction: IDBTransaction): Promise<boolean> {
+  const changes = transaction.objectStore('changes');
+  let after = 0;
+  for (;;) {
+    const range = IDBKeyRange.lowerBound(after, true);
+    const rows = (await done(changes.getAll(range, ROWS_AT_ONCE))) as ChangeRow[];
+    for (const { position, recordIds, change } of rows) {
+      const written = new Set(change.ops.map(({ target }) => target.recordId));
+      const listed = new Set(recordIds);
+      if (written.size !== listed.size || [...written].some((id) => !listed.has(id))) {
+        return false;
+      }
+      after = position;
+    }
+    if (rows.length < ROWS_AT_ONCE) return true;
+  }
+}
+
+/**
+ * The IDs of records that differ from their history, or are missing. Deleted and erased
+ * records stay as marked rows, so a missing one is never a deletion. **Anything that removes
+ * rows must change this first** (ADR 0003).
+ */
 export async function inconsistentRecords(
   transaction: IDBTransaction,
 ): Promise<string[]> {
