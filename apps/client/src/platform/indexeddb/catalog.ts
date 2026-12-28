@@ -1,23 +1,30 @@
 import type { CatalogEntry, LockedEntry } from '@sable/core';
 import type { Release } from './locks';
-import { abort, completed, done } from './requests';
+import { abort, completed, done, queueWrites } from './requests';
 
 /*
  * The campaign catalog in the device database (ADR 0014). The rules for keeping it right are
  * in `Catalog` in `@sable/core`.
  */
 
-/** Runs one transaction, all or nothing. What it wrote is saved once this resolves. */
-async function write(
+/**
+ * Runs one transaction, all or nothing: `write` gets all entries and queues what to save.
+ * That is saved once this resolves.
+ */
+async function change(
   database: IDBDatabase,
-  action: (catalog: IDBObjectStore) => void | Promise<void>,
+  write: (catalog: IDBObjectStore, entries: CatalogEntry[]) => void,
 ): Promise<void> {
   const transaction = database.transaction('catalog', 'readwrite', {
     durability: 'strict',
   });
   const end = completed(transaction);
   try {
-    await action(transaction.objectStore('catalog'));
+    const catalog = transaction.objectStore('catalog');
+    const entries = (await done(catalog.getAll())) as CatalogEntry[];
+    await queueWrites(transaction, () => {
+      write(catalog, entries);
+    });
   } catch (error) {
     // Otherwise what it wrote before it failed would still be saved.
     abort(transaction);
@@ -36,8 +43,7 @@ export function markForCheck(
   database: IDBDatabase,
   campaignIds: string[],
 ): Promise<void> {
-  return write(database, async (catalog) => {
-    const entries = (await done(catalog.getAll())) as CatalogEntry[];
+  return change(database, (catalog, entries) => {
     for (const entry of entries) {
       if (entry.state === 'ready') catalog.put({ ...entry, state: 'check' });
     }
@@ -67,13 +73,13 @@ export function lockEntry(
     async save({ state, details }) {
       checkLock();
       const entry: CatalogEntry = { campaignId, state, ...(details && { details }) };
-      await write(database, (catalog) => {
+      await change(database, (catalog) => {
         catalog.put(entry);
       });
     },
     async remove() {
       checkLock();
-      await write(database, (catalog) => {
+      await change(database, (catalog) => {
         catalog.delete(campaignId);
       });
     },

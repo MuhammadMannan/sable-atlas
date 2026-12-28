@@ -113,8 +113,10 @@ async function backUpAndUpgrade(
  * still holds exactly what the snapshot does.
  *
  * That comparison, all migrations and the check after them run in the one transaction
- * IndexedDB gives an upgrade. If anything fails, or the browser stops, the database stays
- * exactly as it was.
+ * IndexedDB gives an upgrade. If anything fails, the database stays exactly as it was.
+ * **Not so if the page closes meanwhile in Firefox:** it can keep an unfinished migration
+ * under the new version number. That must be solved before a second layout is released
+ * (ADR 0003).
  */
 function upgrade(
   name: string,
@@ -199,23 +201,32 @@ function upgrade(
 
 /** Compares every record with its history, so a faulty migration is never kept. */
 export async function checkContent(transaction: IDBTransaction): Promise<void> {
+  if ((await inconsistentRecords(transaction)).length > 0) {
+    throw new Error('A record no longer matches its history.');
+  }
+}
+
+/** The IDs of records that differ from their history, or are missing. */
+export async function inconsistentRecords(
+  transaction: IDBTransaction,
+): Promise<string[]> {
   const changes = transaction.objectStore('changes').index('recordIds');
   const records = transaction.objectStore('records');
   const ids = await done(records.getAllKeys());
+  const found: string[] = [];
   for (const id of ids) {
     const record = (await done(records.get(id))) as StoredRecord;
     const rows = (await done(changes.getAll(id))) as ChangeRow[];
     const history = rows.map(({ change }) => change);
-    if (!matchesHistory(record, history)) {
-      throw new Error('A record no longer matches its history.');
-    }
+    if (!matchesHistory(record, history)) found.push(record.header.id);
   }
   const known = new Set(ids);
   let cursor = await done(changes.openKeyCursor(null, 'nextunique'));
   while (cursor) {
-    if (!known.has(cursor.key)) throw new Error('A record is missing.');
+    if (!known.has(cursor.key)) found.push(cursor.key as string);
     const { request } = cursor;
     cursor.continue();
     cursor = await done(request as IDBRequest<IDBCursor | null>);
   }
+  return found;
 }

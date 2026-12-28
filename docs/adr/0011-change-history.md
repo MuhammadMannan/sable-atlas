@@ -201,7 +201,7 @@ SQLite can leave deleted content in unused pages and in its write-ahead log (WAL
 
 ### Browser procedure
 
-Records and assets are erased in one IndexedDB transaction, and the app reports "deleted" only after it completes. If it fails, nothing was erased. The name copied to the campaign catalog is in another database, so it must be cleared too before the app says "deleted". Other open tabs are told to drop the content and must check again before showing it. The app can't control the browser's own files, so old bytes may stay on disk until the browser removes them.
+Records and assets are erased in one IndexedDB transaction, and the app reports "deleted" only after it completes. If it fails, nothing was erased. If a store finds a deletion that was only partly saved, it refuses to open the campaign instead of finishing it ([ADR 0003](0003-local-storage.md), "Half saves in Firefox"). The name copied to the campaign catalog is in another database, so it must be cleared too before the app says "deleted". Other open tabs are told to drop the content and must check again before showing it. The app can't control the browser's own files, so old bytes may stay on disk until the browser removes them.
 
 ### Not forensic erasure
 

@@ -257,6 +257,7 @@ There are two kinds of IndexedDB database, each with its own layout number:
 - **Before either platform gets a second device layout,** all of this is needed: a merged and tested backup and migration for the device database on desktop, the real migration tested on databases saved by the released layout 1, failure and kill tests at every step, and separate approval. ADR 0003 lists what exists today.
 - The empty marker databases hold no data and never change layout.
 - The campaign database keeps layout 1 and its three stores, and campaign content keeps schema version 1.
+- **A second gate applies to both kinds:** no second layout until interrupted upgrades are safe and recoverable in Firefox ([ADR 0003](0003-local-storage.md)).
 - The gate exists because a failed migration could destroy the only copy of a campaign. The device database must never hold the only copy of campaign content. **Campaign data may not be put there to avoid changing the campaign layout.**
 
 ## Archiving, removing and erasing

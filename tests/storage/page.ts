@@ -35,6 +35,17 @@ import {
   takeNumbers,
 } from './device';
 import {
+  backUpAndGetStuck,
+  expectWholeBackup,
+  expectWholeSave,
+  halfSaveScenarios,
+  markAndGetStuck,
+  markedEntries,
+  plainRows,
+  plainWrites,
+  saveAndGetStuck,
+} from './half-saves';
+import {
   fillStorage,
   openTestDatabase,
   prepare,
@@ -73,10 +84,19 @@ const page = {
       scenarios[name] ??
       backupScenarios[name] ??
       deviceScenarios[name] ??
+      halfSaveScenarios[name] ??
       recoveryScenarios[name];
     if (!scenario) throw new Error(`no scenario is called ${name}`);
     await scenario();
   },
+  backUpAndGetStuck,
+  expectWholeBackup,
+  expectWholeSave,
+  markAndGetStuck,
+  markedEntries,
+  plainRows,
+  plainWrites,
+  saveAndGetStuck,
   fillStorage,
   fill,
   migrateAndStop,

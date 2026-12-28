@@ -17,6 +17,8 @@ export type Version = {
   parents: string[];
   at: string;
   value?: HeaderValue | PartValue;
+  /** Its content was permanently deleted by a later version. */
+  erased?: true;
   /** For a record deletion: every part revision it covers. */
   covers?: string[];
 };
@@ -40,6 +42,7 @@ export function versionsOf(recordId: string, changes: StoredChange[]): RecordVer
       const covers = 'covers' in op ? op.covers : undefined;
       const version: Version = { action: op.action, parents: op.parents, at };
       if ('value' in op) version.value = op.value;
+      if ('erased' in op) version.erased = true;
       if (covers) version.covers = covers.map(({ revision }) => revision);
       if (op.target.kind === 'part') {
         partVersions(op.target.key).set(changeId, version);
@@ -197,14 +200,31 @@ export function storedVersions(
   return [main.revision, ...others.map(({ changeId }) => changeId)];
 }
 
+/** Whether every erased version has an erasure that descends from it, as it always should. */
+function erasedByErasure(versions: Versions): boolean {
+  const erasures = [...versions].filter(([, { action }]) => action === 'erase');
+  const covered = withAncestors(
+    versions,
+    erasures.map(([changeId]) => changeId),
+  );
+  return [...versions].every(
+    ([changeId, { erased }]) => !erased || covered.has(changeId),
+  );
+}
+
 /**
- * Whether a stored record matches its own history. Databases check this before they accept a
- * migration.
+ * Whether a stored record matches its own history. `changes` must be all changes that wrote
+ * to it. A record that doesn't exist matches only an empty history.
  */
-export function matchesHistory(record: StoredRecord, changes: StoredChange[]): boolean {
+export function matchesHistory(
+  record: StoredRecord | undefined,
+  changes: StoredChange[],
+): boolean {
+  if (!record) return changes.length === 0;
   const { id, campaignId } = record.header;
   const versions = versionsOf(id, changes);
   if (versions.header.size === 0) return false;
+  if (![versions.header, ...versions.parts.values()].every(erasedByErasure)) return false;
   const rebuilt = buildRecord(id, campaignId, versions, record);
   return canonicalJson(rebuilt) === canonicalJson(record);
 }

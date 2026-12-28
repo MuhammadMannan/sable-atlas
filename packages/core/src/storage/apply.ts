@@ -291,7 +291,7 @@ function ownVersions(recordId: string, { header, parts }: RecordVersions) {
   ];
 }
 
-function changesTo(state: State, recordId: string): StoredChange[] {
+export function changesTo(state: State, recordId: string): StoredChange[] {
   return [...state.history.values()].filter(({ ops }) =>
     ops.some((op) => op.target.recordId === recordId),
   );

@@ -1,6 +1,8 @@
 import {
   decideCommit,
   decideReceive,
+  finishChange,
+  matchesHistory,
   readChangeSet,
   stateNeededFor,
   Subscribers,
@@ -20,24 +22,80 @@ import type {
   StoredRecord,
   Writes,
 } from '@sable/core';
-import { migrations, openDatabase } from './database';
+import { inconsistentRecords, migrations, openDatabase } from './database';
 import type { ChangeRow, OpenedDatabase } from './database';
-import { abort, completed, done } from './requests';
+import { abort, completed, done, queueWrites } from './requests';
 
 type OpenedStore =
-  { status: 'open'; store: IndexedDbStore } | Exclude<OpenedDatabase, { status: 'open' }>;
+  /** `repaired` means that the last change was only partly saved, and was finished now. */
+  | { status: 'open'; store: IndexedDbStore; repaired: boolean }
+  /** Records differ from their history, and it isn't certain why. Nothing was changed. */
+  | { status: 'inconsistent' }
+  | Exclude<OpenedDatabase, { status: 'open' }>;
+
+/** A record that a write needs differs from its history. Nothing was saved. */
+export class InconsistentContent extends Error {}
 
 export const CAMPAIGN_PREFIX = 'sable-campaign-';
 const databaseName = (campaignId: string) => `${CAMPAIGN_PREFIX}${campaignId}`;
 
-/** Opens a campaign's own database, creating it if it doesn't exist. */
+/**
+ * Opens a campaign's own database, creating it if it doesn't exist. Every record is compared
+ * with its history first.
+ */
 export async function openIndexedDbStore(
   campaignId: string,
   { name = databaseName(campaignId), steps = migrations } = {},
 ): Promise<OpenedStore> {
   const opened = await openDatabase(name, steps);
   if (opened.status !== 'open') return opened;
-  return { status: 'open', store: new IndexedDbStore(campaignId, opened.database) };
+  const { database } = opened;
+  try {
+    const content = await settle(database, campaignId);
+    if (content === 'inconsistent') {
+      database.close();
+      return { status: 'inconsistent' };
+    }
+    const store = new IndexedDbStore(campaignId, database);
+    return { status: 'open', store, repaired: content === 'repaired' };
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+}
+
+const STORES = ['records', 'changes', 'commands'];
+
+/** Finishes a change that was only partly saved, if that is certain to be all that's wrong. */
+async function settle(
+  database: IDBDatabase,
+  campaignId: string,
+): Promise<'consistent' | 'repaired' | 'inconsistent'> {
+  const found = await inconsistentRecords(database.transaction(STORES));
+  if (found.length === 0) return 'consistent';
+
+  const transaction = database.transaction(STORES, 'readwrite', { durability: 'strict' });
+  const end = completed(transaction);
+  end.catch(() => undefined);
+  // Again, because another tab may have repaired it since.
+  const wrong = await inconsistentRecords(transaction);
+  if (wrong.length === 0) return 'consistent';
+  const changes = transaction.objectStore('changes');
+  const last = (await done(changes.openCursor(null, 'prev')))?.value as
+    ChangeRow | undefined;
+  if (!last || !wrong.every((id) => last.recordIds.includes(id))) return 'inconsistent';
+  // Refuses a change with erased content.
+  const read = readChangeSet(last.change, campaignId);
+  if ('reason' in read) return 'inconsistent';
+  const { state } = await load(transaction, read.change);
+  const writes = finishChange(state, read.change, campaignId);
+  if (!writes) return 'inconsistent';
+  await queueWrites(transaction, () => {
+    // Its place in the history is already saved.
+    save(transaction, { ...writes, history: [] }, new Map());
+  });
+  await end;
+  return 'repaired';
 }
 
 /**
@@ -120,17 +178,24 @@ class IndexedDbStore implements StoragePort {
     const read = readChangeSet(input, this.campaignId);
     if ('reason' in read) return { status: 'invalid', reason: read.reason };
 
-    const transaction = this.database.transaction(
-      ['records', 'changes', 'commands'],
-      'readwrite',
-      { durability: 'strict' },
-    );
+    const transaction = this.database.transaction(STORES, 'readwrite', {
+      durability: 'strict',
+    });
     const end = completed(transaction);
     let decision: Decision<Result>;
     try {
-      const { state, rows } = await load(transaction, read.change);
+      const { state, rows, consistent } = await load(transaction, read.change);
+      // Before deciding, so that nothing is called saved that isn't in the record.
+      if (!consistent) {
+        throw new InconsistentContent('A record no longer matches its history.');
+      }
       decision = decide(state, read.change, this.campaignId);
-      if (decision.writes) save(transaction, decision.writes, rows);
+      const { writes } = decision;
+      if (writes) {
+        await queueWrites(transaction, () => {
+          save(transaction, writes, rows);
+        });
+      }
       await end;
     } catch (error) {
       abort(transaction);
@@ -150,7 +215,10 @@ class IndexedDbStore implements StoragePort {
   }
 }
 
-/** Loads what the decision needs, as `stateNeededFor` lists it. */
+/**
+ * Loads what the decision needs, as `stateNeededFor` lists it, and whether each record it
+ * writes or relies on matches its history.
+ */
 async function load(transaction: IDBTransaction, change: ChangeSet) {
   const needed = stateNeededFor(change);
   const recordStore = transaction.objectStore('records');
@@ -165,7 +233,7 @@ async function load(transaction: IDBTransaction, change: ChangeSet) {
 
   const [records, writing, checking, named] = (await Promise.all([
     all(needed.records, (id) => recordStore.get(id)),
-    all(needed.changesTo, (id) => changeStore.index('recordIds').getAll(id)),
+    all(needed.records, (id) => changeStore.index('recordIds').getAll(id)),
     all(needed.changesChecking, (id) => changeStore.index('checkedIds').getAll(id)),
     all(changeIds, (id) => byChangeId.get(id)),
   ])) as [
@@ -190,14 +258,20 @@ async function load(transaction: IDBTransaction, change: ChangeSet) {
     history: new Map([...rows].map(([id, row]) => [id, row.change])),
     commands: new Map(command ? [[needed.command, command]] : []),
   };
-  return { state, rows };
+  const consistent = needed.records.every((_, i) =>
+    matchesHistory(
+      records[i],
+      (writing[i] ?? []).map((row) => row.change),
+    ),
+  );
+  return { state, rows, consistent };
 }
 
 function all(ids: string[], request: (id: string) => IDBRequest): Promise<unknown[]> {
   return Promise.all(ids.map((id) => done(request(id))));
 }
 
-/** Queues every write. The transaction saves all of them or none. */
+/** Queues every write. Only for `queueWrites`. */
 function save(
   transaction: IDBTransaction,
   writes: Writes,

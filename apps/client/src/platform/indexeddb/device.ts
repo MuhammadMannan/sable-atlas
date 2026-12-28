@@ -8,7 +8,7 @@ import type {
 import { lockEntry, markForCheck, readEntries } from './catalog';
 import { openDatabase, type ContentCheck, type Migration } from './database';
 import { takeLock, type Release } from './locks';
-import { completed, done, openExisting } from './requests';
+import { completed, done, openExisting, queueWrites } from './requests';
 
 /*
  * This browser profile's device database (ADR 0014). It has a number, and the current one is
@@ -108,7 +108,7 @@ class IndexedDbDevice implements DevicePort {
       durability: 'strict',
     });
     const end = completed(transaction);
-    // If reading fails, that error is reported instead.
+    // If reading fails, that error is reported instead. One write can't be half saved.
     end.catch(() => undefined);
     const store = transaction.objectStore('installation');
     const saved = (await done(store.get('only'))) as Installation;
@@ -194,10 +194,15 @@ export async function create(
       durability: 'strict',
     });
     const end = completed(transaction);
-    transaction.objectStore('installation').put(installation, 'only');
-    for (const table of TABLES) {
-      for (const row of contents?.[table] ?? []) transaction.objectStore(table).put(row);
-    }
+    end.catch(() => undefined);
+    await queueWrites(transaction, () => {
+      transaction.objectStore('installation').put(installation, 'only');
+      for (const table of TABLES) {
+        for (const row of contents?.[table] ?? []) {
+          transaction.objectStore(table).put(row);
+        }
+      }
+    });
     await end;
   } finally {
     opened.database.close();
