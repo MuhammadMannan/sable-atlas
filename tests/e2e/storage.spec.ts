@@ -10,6 +10,7 @@ import { backupScenarios, type Stage } from '../storage/backup';
 import { recoveryScenarios, type RecoveryStage } from '../storage/browser-recovery';
 import { catalogStages, type CatalogStage } from '../storage/catalog';
 import { deviceScenarios, type CreationStage } from '../storage/device';
+import { halfSaveScenarios, kinds, type Kind } from '../storage/half-saves';
 import type { StoragePage } from '../storage/page';
 import { scenarios } from '../storage/scenarios';
 
@@ -270,6 +271,108 @@ test.describe('IndexedDB', () => {
     expect(saved).toBeGreaterThan(0);
     expect(intact).toBe(true);
   });
+});
+
+test.describe('A page that closes during a write', () => {
+  /** Closes a page that reports being stuck, and opens another one. */
+  async function closeWhenStuck(
+    context: BrowserContext,
+    start: (page: Page) => Promise<void>,
+  ): Promise<Page> {
+    const page = await openPage(await context.newPage());
+    await stopWhen(page, () => start(page));
+    await page.close();
+    return openPage(await context.newPage());
+  }
+
+  // The reason for `queueWrites`. If this fails because Firefox no longer keeps half of it,
+  // the browser was fixed, and ADR 0003 can be updated.
+  test('only Firefox keeps half of what was written after an await', async ({
+    context,
+    browserName,
+  }) => {
+    const page = await closeWhenStuck(context, (first) =>
+      first.evaluate(() =>
+        window.storagePage.plainWrites('after an await', () => {
+          console.log('here');
+        }),
+      ),
+    );
+    const rows = await page.evaluate(() => window.storagePage.plainRows());
+    if (browserName === 'firefox') expect(rows).toBe(1);
+    else expect([0, 2]).toContain(rows);
+  });
+
+  test('writes queued together are kept or lost together', async ({ context }) => {
+    const page = await closeWhenStuck(context, (first) =>
+      first.evaluate(() =>
+        window.storagePage.plainWrites('together', () => {
+          console.log('here');
+        }),
+      ),
+    );
+    const rows = await page.evaluate(() => window.storagePage.plainRows());
+    expect([0, 2]).toContain(rows);
+  });
+
+  for (const [kind, writes] of Object.entries(kinds) as [Kind, number][]) {
+    for (let step = 1; step <= writes; step += 1) {
+      test(`${kind}: after write ${String(step)} of ${String(writes)}`, async ({
+        context,
+      }) => {
+        const page = await closeWhenStuck(context, (first) =>
+          first.evaluate(
+            ([item, at]) =>
+              window.storagePage.saveAndGetStuck(item, at, () => {
+                console.log('here');
+              }),
+            [kind, step] as const,
+          ),
+        );
+        await page.evaluate((item) => window.storagePage.expectWholeSave(item), kind);
+      });
+    }
+  }
+
+  for (const step of [1, 2, 3]) {
+    test(`marking the catalog: after write ${String(step)} of 3`, async ({ context }) => {
+      const page = await closeWhenStuck(context, (first) =>
+        first.evaluate(
+          (at) =>
+            window.storagePage.markAndGetStuck(at, () => {
+              console.log('here');
+            }),
+          step,
+        ),
+      );
+      const entries = await page.evaluate(() => window.storagePage.markedEntries());
+      expect([['a ready'], ['a check', 'b check', 'c check']]).toContainEqual(entries);
+    });
+  }
+
+  for (const step of [1, 4, 8]) {
+    test(`replacing a backup: after write ${String(step)} of 8`, async ({ context }) => {
+      const page = await closeWhenStuck(context, (first) =>
+        first.evaluate(
+          (at) =>
+            window.storagePage.backUpAndGetStuck(at, () => {
+              console.log('here');
+            }),
+          step,
+        ),
+      );
+      await page.evaluate(() => window.storagePage.expectWholeBackup());
+    });
+  }
+});
+
+test.describe('Opening a campaign that was only partly saved', () => {
+  for (const name of Object.keys(halfSaveScenarios)) {
+    test(name, async ({ page }) => {
+      await openPage(page);
+      await page.evaluate((item) => window.storagePage.runScenario(item), name);
+    });
+  }
 });
 
 test.describe('IndexedDB after restarting the browser', () => {

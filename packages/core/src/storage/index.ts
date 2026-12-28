@@ -6,5 +6,6 @@ export { MemoryStore } from './memory';
 export { readChangeSet } from './parse';
 export * from './port';
 export * from './records';
+export { finishChange } from './repair';
 export { Subscribers } from './subscribers';
 export { matchesHistory } from './versions';

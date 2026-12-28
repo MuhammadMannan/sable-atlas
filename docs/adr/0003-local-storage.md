@@ -92,10 +92,12 @@ interface AssetPort {
 - **Saved means finished.** The browser store reports success only after the transaction completes. If a write fails, it waits for the transaction to end before saying so.
 - **Full storage** is the result `storage-full`, and nothing is saved.
 - **Browser layout.** Each campaign database has records, changes and commands. Change rows also list the records they wrote to or checked, by ID only.
-- **Browser migrations** run in the one transaction IndexedDB gives an upgrade, instead of on a copy. Every record is then compared with its history. If a step or that check fails, the database stays exactly as it was. A migration may wait only for that transaction's own requests.
+- **Browser migrations** run in the one transaction IndexedDB gives an upgrade, instead of on a copy. Every record is then compared with its history. If a step or that check fails, the database stays exactly as it was. **That isn't true if the page closes during a migration in Firefox**, as described in "Half saves in Firefox". A migration may wait only for that transaction's own requests.
 - **Other tabs** are told about saved changes, including erasures. A tab closes its database when another tab needs to migrate it, and its later writes fail without saving.
 
 **Release gate: a second IndexedDB layout must not be released until backup-before-migration is implemented and tested in the browser.** Phase 1B.3a added that step and its tests, described below. They are merged, so the device database in [ADR 0014](0014-campaign-identity-and-catalog.md) could be added at its first layout. A second layout of either database still needs its own tests, with the real migration. Only layout 1 of each is released, so nothing is migrated or backed up today. The [release checklist](../release-checklist.md) repeats this gate.
+
+**Second release gate: no second production IndexedDB layout, of either database, until interrupted upgrades are safe and recoverable in Firefox.** The first gate being met isn't enough. "Half saves in Firefox" explains why.
 
 ## Details settled in PR 4
 
@@ -123,15 +125,16 @@ Settled in Phase 1B.3a. The code is in `apps/client/src/platform/indexeddb/backu
 5. Start the original's upgrade transaction, during which nothing else can write to it. First compare its layout and every row with step 2. If anything changed, stop the upgrade, delete the backup and begin again, three times at most.
 6. Migrate in that same transaction, then check the content again.
 
-| If this happens                                     | The original            | The backup                                                                                      |
-| --------------------------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------- |
-| The backup can't be written, or storage is full     | Unchanged, not migrated | An incomplete one is deleted. A complete one from an earlier attempt stays                      |
-| The backup differs from the original                | Unchanged, not migrated | Deleted                                                                                         |
-| The original is damaged                             | Unchanged, not migrated | A new one isn't made, so an earlier good one stays                                              |
-| Another tab saves something after step 2            | Keeps that edit         | Deleted and made again                                                                          |
-| The migration fails                                 | Unchanged               | Stays                                                                                           |
-| The browser stops while the backup is being written | Unchanged               | Has no marker, so it is never restored or used. The next attempt replaces it                    |
-| The browser stops later                             | Unchanged               | Complete. The next attempt replaces it, because the original may have changed since it was made |
+| If this happens                                     | The original                                           | The backup                                                                                      |
+| --------------------------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| The backup can't be written, or storage is full     | Unchanged, not migrated                                | An incomplete one is deleted. A complete one from an earlier attempt stays                      |
+| The backup differs from the original                | Unchanged, not migrated                                | Deleted                                                                                         |
+| The original is damaged                             | Unchanged, not migrated                                | A new one isn't made, so an earlier good one stays                                              |
+| Another tab saves something after step 2            | Keeps that edit                                        | Deleted and made again                                                                          |
+| The migration fails                                 | Unchanged                                              | Stays                                                                                           |
+| The browser stops while the backup is being written | Unchanged                                              | Has no marker, so it is never restored or used. The next attempt replaces it                    |
+| The browser is killed later                         | Unchanged                                              | Complete. The next attempt replaces it, because the original may have changed since it was made |
+| **The page closes during the migration in Firefox** | **May be half migrated, under the new version number** | Complete, and still holds the old content. Nothing restores it automatically                    |
 
 - **Without a verified backup there is no migration.** Opening then reports `backup-failed`. Other tabs keep working, because they are asked to let go only after the backup is verified.
 - **One backup for each layout,** named `backup-before-layout-<version>-of-<database>`, as on desktop. It isn't deleted automatically after a successful migration, and it **may still contain permanently deleted content** ([ADR 0011](0011-change-history.md)).
@@ -145,6 +148,32 @@ Settled in Phase 1B.3a. The code is in `apps/client/src/platform/indexeddb/backu
 - "Verified" means that the browser returned the same rows. It can't prove that they reached the disk. The tests kill the browser, but sudden power loss isn't tested.
 - The browser lock needs HTTPS or localhost. Without it, nothing is migrated.
 
+## Half saves in Firefox
+
+Found on 2026-12-28 in Firefox 162, after a storage test failed in CI. **If a page closes while code that runs after an `await` is queuing writes, Firefox stops the code but still saves the writes queued until then.** The transaction is then half saved, against the IndexedDB rules. Calling `commit()` doesn't help. Chromium and WebKit didn't do this in any test. The behavior is tested; the reason inside Firefox is a guess.
+
+**Saving: fixed.**
+
+- **Writes that belong together are queued at once, inside a request's own event,** where Firefox cancels the transaction instead. `queueWrites` in `requests.ts` does this for the campaign, catalog, device and backup databases. Every IndexedDB transaction with more than one write must use it, and nothing in it may wait. The one exception is the device's completion marker, whose two writes only make the browser save the marker, and mean nothing themselves.
+- **This doesn't make two databases atomic.** Marks and completion markers still do that work.
+
+**Noticing.** A store compares records with their history:
+
+- **When a campaign opens:** all of them. A half save is always the last change at first, but later edits to other records can follow it, so looking at only the last change isn't enough. 1,000 records with 20,000 changes took 0.6 to 0.9 seconds in the three browsers on one Mac.
+- **Before each save, and before calling a retry "already saved":** only the records that the change writes to or relies on. If one is wrong, the save is rejected and nothing changes.
+- Erased content without the erasure that erased it counts as wrong. This is how a permanent deletion that stopped early is noticed.
+
+**Repairing.** A half save is finished when the campaign opens only if all of this is true:
+
+1. It is the newest change, and only records it writes to are wrong.
+2. It is complete in the history and contains no deletion.
+3. Those records are exactly as they were before it, or as it would have left them.
+4. Taking the change back and deciding on it again, with the usual rules, is accepted and gives exactly what is stored already.
+
+Opening then reports `repaired`. **In every other case, opening reports `inconsistent` and changes nothing.** That includes every half-saved deletion, because a person must decide whether to repeat it. There is no screen for this yet, and no way to open such a campaign.
+
+**Migrations: not fixed.** In a plain test, Firefox kept a half-finished upgrade under the new version number, so the app would take it for finished. The verified backup is made before that and stays. `queueWrites` can't protect a migration that has to read between its writes. Before a second layout, interrupted upgrades need a way to be noticed and recovered from, with tests that close the page at every step in Firefox. **Restoring a backup** has a smaller form of the problem: if the page closes meanwhile, an empty database can stay under the new name, but never part of the content.
+
 ## What backups cover today
 
 |                             | Implemented and tested                                         | Used by the app             |
@@ -154,7 +183,7 @@ Settled in Phase 1B.3a. The code is in `apps/client/src/platform/indexeddb/backu
 | Browser device database     | The same backup, connected in `device.ts`                      | No                          |
 | **Desktop device database** | **Nothing. An older or newer layout is refused and unchanged** | No                          |
 
-**Second layouts exist only in tests.** Those tests show that a failure leaves the original unchanged. They don't show that a future migration is right: it must be tested itself, on databases saved by the released layout.
+**Second layouts exist only in tests.** Those tests show that a failed step or a killed browser leaves the original unchanged. They don't cover a page that closes during a migration in Firefox, and they don't show that a future migration is right: it must be tested itself, on databases saved by the released layout.
 
 ## Archive contract
 

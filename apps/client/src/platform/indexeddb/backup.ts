@@ -7,6 +7,7 @@ import {
   completed,
   done,
   openExisting,
+  queueWrites,
 } from './requests';
 
 /** Everything a database held at one moment. */
@@ -73,12 +74,14 @@ async function writeBackup({ name, layout, rows }: Snapshot): Promise<void> {
   });
   const end = completed(transaction);
   try {
-    const target = transaction.objectStore('rows');
-    target.clear();
-    for (const { key, value } of rows) target.put(value, key);
-    const completedAt = new Date().toISOString();
-    const marker: Marker = { layout, rows: rows.length, completedAt };
-    transaction.objectStore('marker').put(marker, 'complete');
+    await queueWrites(transaction, () => {
+      const target = transaction.objectStore('rows');
+      target.clear();
+      for (const { key, value } of rows) target.put(value, key);
+      const completedAt = new Date().toISOString();
+      const marker: Marker = { layout, rows: rows.length, completedAt };
+      transaction.objectStore('marker').put(marker, 'complete');
+    });
   } catch (error) {
     abort(transaction);
     await end.catch(() => undefined);
@@ -162,7 +165,8 @@ export type Restored =
 
 /**
  * Creates a new database from a backup, at the layout the backup was made from. Creating,
- * filling and checking it is one transaction, so it appears complete or not at all.
+ * filling and checking it is one transaction, so it appears complete or not at all. The
+ * exception is a page that closes meanwhile in Firefox, which can leave it empty (ADR 0003).
  */
 export async function restoreBackup(
   { name, layout }: { name: string; layout: number },
@@ -196,11 +200,13 @@ function createFrom(
 
     const fill = async (database: IDBDatabase, transaction: IDBTransaction) => {
       for (const step of steps.slice(0, backup.layout)) await step(database, transaction);
-      for (const { key, value } of backup.rows) {
-        const store = transaction.objectStore(key[0]);
-        if (store.keyPath === null) store.put(value, key[1]);
-        else store.put(value);
-      }
+      await queueWrites(transaction, () => {
+        for (const { key, value } of backup.rows) {
+          const store = transaction.objectStore(key[0]);
+          if (store.keyPath === null) store.put(value, key[1]);
+          else store.put(value);
+        }
+      });
       if (!(await holdsSnapshot(transaction, backup))) {
         throw new Error('The restored content differs from the backup.');
       }
