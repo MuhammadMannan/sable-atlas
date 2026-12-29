@@ -844,3 +844,211 @@ test('an error in the store never reaches the caller', async (world) => {
   }
   equal(world.reported.length, 9, 'reported errors');
 });
+
+// --- Links and snapshot consistency (ADR 0004 & 0012) -------------------------------------
+
+test('refuses malformed sable: links in create-record and save-section', async (world) => {
+  await createTown(world);
+  const validId = '3f2b8c1e-5d07-4b8e-9a51-0c6d2e7f1a34';
+  const badValues = [
+    `[Bad](sable:record/${validId.toUpperCase()})`,
+    `[Bad](sable:record/${validId}%20)`,
+    `[Bad](sable:record/${validId}/extra)`,
+    `[Bad](sable:other/${validId})`,
+    `[Bad](sable:record/not-a-uuid)`,
+    { nested: { list: [`[](sable:record/${validId.toUpperCase()})`] } },
+  ];
+  await world.changesNothing(async () => {
+    for (const [index, bad] of badValues.entries()) {
+      const data = typeof bad === 'string' ? { markdown: bad } : bad;
+      const created = await world.command('dm', 'create-record', {
+        recordId: `bad-${String(index)}`,
+        type: 'entry',
+        status: 'published',
+        sections: [{ key: 'body', audience: PARTY, data }],
+      });
+      equal(created.status, 'invalid', `create-record ${String(index)}`);
+
+      const saved = await world.command('dm', 'save-section', {
+        recordId: 'town',
+        key: `bad-${String(index)}`,
+        revisions: [],
+        audience: PARTY,
+        data,
+      });
+      equal(saved.status, 'invalid', `save-section ${String(index)}`);
+    }
+  });
+});
+
+test('filters internal links by viewer name visibility in records and list reads', async (world) => {
+  const oakridge = '11111111-1111-4111-8111-111111111111';
+  const hiddenName = '22222222-2222-4222-8222-222222222222';
+  const dmOnly = '33333333-3333-4333-8333-333333333333';
+  const draft = '44444444-4444-4444-8444-444444444444';
+  const anaOnly = '55555555-5555-4555-8555-555555555555';
+  const noteId = '66666666-6666-4666-8666-666666666666';
+  const controlId = '77777777-7777-4777-8777-777777777777';
+
+  await world.create(oakridge, { meta: [PARTY, { title: 'Oakridge' }] });
+  // Target has a shared rumor section, but its name section is DM-only (ADR 0012).
+  await world.create(hiddenName, {
+    meta: [DM, { title: 'Vex the Traitor' }],
+    rumor: [PARTY, { markdown: 'A shadowy figure lingers near the dock.' }],
+  });
+  await world.create(dmOnly, { meta: [DM, { title: 'Secret Vault' }] });
+  await world.create(
+    draft,
+    { meta: [PARTY, { title: 'Draft Prophecy' }] },
+    { status: 'draft' },
+  );
+  await world.create(anaOnly, { meta: [only('ana'), { title: 'Ana Contact' }] });
+
+  const body = {
+    markdown: [
+      `Go to [](sable:record/${oakridge}).`,
+      `Whisper to [](sable:record/${hiddenName}).`,
+      `Beware [the traitor](sable:record/${hiddenName}).`,
+      `Avoid [](sable:record/${dmOnly}) and [](sable:record/${draft}).`,
+      `Meet [](sable:record/${anaOnly}).`,
+      `\`\`\`\nsable:record/${dmOnly}\nsable:record/${hiddenName}\n\`\`\``,
+    ].join('\n'),
+    nested: [`[vault door](sable:record/${dmOnly})`, `[](sable:record/${draft})`],
+  };
+  await world.create(noteId, {
+    meta: [PARTY, { title: 'Field Note' }],
+    body: [PARTY, body],
+  });
+
+  // Control record omits every hidden link reference (empty links vanish identically).
+  await world.create(controlId, {
+    meta: [PARTY, { title: 'Control' }],
+    body: [PARTY, { markdown: `See [](sable:record/${oakridge}).` }],
+  });
+
+  // DM receives every link untouched.
+  const dmRes = await world.read('dm', 'records', { ids: [noteId] });
+  if (dmRes.status !== 'ok' || dmRes.view !== 'dm' || !('records' in dmRes)) {
+    throw new Error('DM read failed');
+  }
+  const dmJson = JSON.stringify(dmRes.records);
+  for (const id of [oakridge, hiddenName, dmOnly, draft, anaOnly]) {
+    equal(dmJson.includes(id), true, `DM keeps ${id}`);
+  }
+
+  for (const userId of ['ana', 'ben'] as const) {
+    for (const [label, res] of [
+      ['records', await world.read(userId, 'records', { ids: [noteId] })],
+      ['list', await world.read(userId, 'list', { type: 'entry' })],
+    ] as const) {
+      if (res.status !== 'ok' || res.view !== 'player') {
+        throw new Error(`${userId} ${label} failed`);
+      }
+      const note = res.records.find((r) => r.id === noteId);
+      const section = note?.sections.find((s) => s.key === 'body');
+      const serialized = JSON.stringify(section?.data);
+      equal(serialized.includes(oakridge), true, `${userId} ${label} keeps oakridge`);
+      equal(
+        serialized.includes(anaOnly),
+        userId === 'ana',
+        `${userId} ${label} anaOnly visibility`,
+      );
+      for (const hidden of [hiddenName, dmOnly, draft]) {
+        equal(serialized.includes(hidden), false, `${userId} ${label} hides ${hidden}`);
+      }
+      equal(
+        serialized.includes('Vex the Traitor'),
+        false,
+        `${userId} ${label} hides name`,
+      );
+      equal(
+        serialized.includes('the traitor'),
+        true,
+        `${userId} ${label} preserves custom label text`,
+      );
+      equal(
+        serialized.includes('vault door'),
+        true,
+        `${userId} ${label} preserves nested custom label`,
+      );
+      equal(
+        serialized.includes('Whisper to .'),
+        true,
+        `${userId} ${label} drops empty hidden link without placeholder`,
+      );
+    }
+  }
+});
+
+test('re-checks access inside the consistent snapshot when reading linked records', async (world) => {
+  const target = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const noteId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  await world.create(target, { meta: [PARTY, { title: 'Keep' }] });
+  await world.create(noteId, {
+    meta: [PARTY, { title: 'Directions' }],
+    body: [PARTY, { markdown: `Head to [](sable:record/${target}).` }],
+  });
+
+  const store = altered(world.store, {
+    query: async (q) => {
+      await world.setRole('ben', 'none');
+      return world.store.query(q);
+    },
+  });
+  const res = await world
+    .session('ben', store)
+    .handle({ type: 'read', name: 'records', payload: { ids: [noteId] } });
+  equal(res, REFUSED, 'revoked before consistent snapshot');
+});
+
+test('self-access returns only caller role, fails closed, and tracks live role changes', async (world) => {
+  equal(
+    await world.read('dm', 'self-access', {}),
+    { status: 'ok', view: 'self', role: 'dm' },
+    'dm',
+  );
+  equal(
+    await world.read('ana', 'self-access', {}),
+    { status: 'ok', view: 'self', role: 'player' },
+    'ana',
+  );
+  equal(
+    await world.read('watcher', 'self-access', {}),
+    { status: 'ok', view: 'self', role: 'spectator' },
+    'watcher',
+  );
+  equal(await world.read('removed', 'self-access', {}), REFUSED, 'removed');
+  equal(await world.read('stranger', 'self-access', {}), REFUSED, 'stranger');
+
+  // Client-supplied identity/role fields are rejected strictly as invalid.
+  equal(
+    (await world.read('ana', 'self-access', { userId: 'dm' })).status,
+    'invalid',
+    'reject userId field',
+  );
+  equal(
+    (await world.read('ana', 'self-access', { role: 'dm' })).status,
+    'invalid',
+    'reject role field',
+  );
+
+  // Stale session reflects role changes immediately.
+  const staleSession = world.session('ben');
+  equal(
+    await staleSession.handle({ type: 'read', name: 'self-access', payload: {} }),
+    { status: 'ok', view: 'self', role: 'player' },
+    'before change',
+  );
+  await world.setRole('ben', 'spectator');
+  equal(
+    await staleSession.handle({ type: 'read', name: 'self-access', payload: {} }),
+    { status: 'ok', view: 'self', role: 'spectator' },
+    'after demotion to spectator',
+  );
+  await world.setRole('ben', 'none');
+  equal(
+    await staleSession.handle({ type: 'read', name: 'self-access', payload: {} }),
+    REFUSED,
+    'after revocation',
+  );
+});

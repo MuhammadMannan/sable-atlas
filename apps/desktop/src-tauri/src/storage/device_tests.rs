@@ -294,3 +294,92 @@ fn update_locks_belong_to_one_campaign_and_end_with_the_device() {
     assert!(device.lock_entry(FIRST).unwrap().is_some());
     assert!(device.lock_entry("../escape").is_err());
 }
+
+#[test]
+fn device_notes_persist_update_and_reject_invalid_campaign_ids() {
+    use super::super::contents::Note;
+    let folder = Folder::new("notes");
+    let device = folder.open(FIRST).device.unwrap();
+    assert_eq!(device.notes().unwrap(), vec![]);
+    assert!(
+        device
+            .save_note(&Note {
+                campaign_id: "../bad".into(),
+                member_id: None,
+                last_opened: None,
+            })
+            .is_err()
+    );
+    device
+        .save_note(&Note {
+            campaign_id: SECOND.into(),
+            member_id: Some(FIRST.into()),
+            last_opened: Some("2026-12-29T10:00:00.000Z".into()),
+        })
+        .unwrap();
+    device
+        .save_note(&Note {
+            campaign_id: FIRST.into(),
+            member_id: None,
+            last_opened: None,
+        })
+        .unwrap();
+    device
+        .save_note(&Note {
+            campaign_id: FIRST.into(),
+            member_id: Some(SECOND.into()),
+            last_opened: Some("2026-12-29T11:00:00.000Z".into()),
+        })
+        .unwrap();
+    drop(device);
+
+    let reopened = folder.open(FIRST).device.unwrap();
+    assert_eq!(
+        reopened.notes().unwrap(),
+        vec![
+            Note {
+                campaign_id: FIRST.into(),
+                member_id: Some(SECOND.into()),
+                last_opened: Some("2026-12-29T11:00:00.000Z".into()),
+            },
+            Note {
+                campaign_id: SECOND.into(),
+                member_id: Some(FIRST.into()),
+                last_opened: Some("2026-12-29T10:00:00.000Z".into()),
+            },
+        ]
+    );
+    assert_eq!(DEVICE_LAYOUTS.len(), 1, "layout version stays locked at 1");
+}
+
+#[test]
+fn archived_flags_persist_independently_per_member_and_restore() {
+    use super::super::contents::Archived;
+    let folder = Folder::new("archived");
+    let device = folder.open(FIRST).device.unwrap();
+    let t1 = "2026-12-29T10:00:00.000Z";
+    let t2 = "2026-12-29T10:05:00.000Z";
+
+    assert!(device.set_archived("../bad", "", true, t1).is_err());
+    assert!(device.set_archived(FIRST, "", true, "").is_err());
+
+    device.set_archived(FIRST, "", true, t1).unwrap();
+    device.set_archived(SECOND, FIRST, true, t1).unwrap();
+    device.set_archived(SECOND, SECOND, true, t2).unwrap();
+    assert_eq!(device.archived().unwrap().len(), 3);
+
+    device.set_archived(SECOND, FIRST, false, t2).unwrap();
+    device.set_archived(FIRST, "", false, t2).unwrap();
+    drop(device);
+
+    let reopened = folder.open(FIRST).device.unwrap();
+    assert_eq!(
+        reopened.archived().unwrap(),
+        vec![Archived {
+            campaign_id: SECOND.into(),
+            member_id: SECOND.into(),
+            archived_at: t2.into(),
+        }]
+    );
+    assert_eq!(DEVICE_LAYOUTS.len(), 1, "layout version stays locked at 1");
+}

@@ -6,6 +6,8 @@ use rusqlite::{OptionalExtension, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use super::campaign::Result;
+use super::commands::is_uuid;
+use super::contents::{Archived, Note};
 use super::device::Device;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -136,6 +138,81 @@ impl Device {
         let id = self.locked(token)?;
         self.connection
             .execute("DELETE FROM catalog WHERE campaign_id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn notes(&self) -> Result<Vec<Note>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT campaign_id, member_id, last_opened FROM notes ORDER BY campaign_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(Note {
+                campaign_id: row.get(0)?,
+                member_id: row.get(1)?,
+                last_opened: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save_note(&self, note: &Note) -> Result<()> {
+        if !is_uuid(&note.campaign_id) {
+            return Err("The campaign ID isn't valid.".into());
+        }
+        self.connection
+            .prepare_cached(
+                "INSERT INTO notes (campaign_id, member_id, last_opened)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT (campaign_id) DO UPDATE SET
+                     member_id = excluded.member_id,
+                     last_opened = excluded.last_opened",
+            )?
+            .execute((&note.campaign_id, &note.member_id, &note.last_opened))?;
+        Ok(())
+    }
+
+    pub fn archived(&self) -> Result<Vec<Archived>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT campaign_id, member_id, archived_at FROM archived ORDER BY campaign_id, member_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(Archived {
+                campaign_id: row.get(0)?,
+                member_id: row.get(1)?,
+                archived_at: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_archived(
+        &self,
+        campaign_id: &str,
+        member_id: &str,
+        archived: bool,
+        at: &str,
+    ) -> Result<()> {
+        if !is_uuid(campaign_id) {
+            return Err("The campaign ID isn't valid.".into());
+        }
+        if archived {
+            if at.is_empty() {
+                return Err("An archive timestamp is required.".into());
+            }
+            self.connection
+                .prepare_cached(
+                    "INSERT INTO archived (campaign_id, member_id, archived_at)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT (campaign_id, member_id) DO UPDATE SET
+                         archived_at = excluded.archived_at",
+                )?
+                .execute((campaign_id, member_id, at))?;
+        } else {
+            self.connection.execute(
+                "DELETE FROM archived WHERE campaign_id = ?1 AND member_id = ?2",
+                (campaign_id, member_id),
+            )?;
+        }
         Ok(())
     }
 }

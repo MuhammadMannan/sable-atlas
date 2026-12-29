@@ -70,6 +70,109 @@ export const deviceTests: DeviceTest[] = [
       await reopened.close();
     },
   },
+  {
+    name: 'saves, updates, and persists device notes across reopen',
+    async run(open) {
+      const c1 = '11111111-1111-4111-8111-111111111111';
+      const c2 = '22222222-2222-4222-8222-222222222222';
+      const m1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const m2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+      const device = await open('main');
+      equal(await device.notes(), [], 'starts empty');
+      await device.saveNote({
+        campaignId: c2,
+        memberId: m1,
+        lastOpened: '2026-12-29T10:00:00.000Z',
+      });
+      await device.saveNote({
+        campaignId: c1,
+        memberId: null,
+        lastOpened: null,
+      });
+      equal(
+        await device.notes(),
+        [
+          { campaignId: c1, memberId: null, lastOpened: null },
+          { campaignId: c2, memberId: m1, lastOpened: '2026-12-29T10:00:00.000Z' },
+        ],
+        'notes sorted by campaignId',
+      );
+      await device.saveNote({
+        campaignId: c1,
+        memberId: m2,
+        lastOpened: '2026-12-29T11:00:00.000Z',
+      });
+      await device.close();
+
+      const saveClosed = await device
+        .saveNote({ campaignId: c1, memberId: null, lastOpened: null })
+        .then(
+          () => false,
+          () => true,
+        );
+      equal(saveClosed, true, 'closed device refuses saveNote');
+
+      const reopened = await open('main');
+      equal(
+        await reopened.notes(),
+        [
+          { campaignId: c1, memberId: m2, lastOpened: '2026-12-29T11:00:00.000Z' },
+          { campaignId: c2, memberId: m1, lastOpened: '2026-12-29T10:00:00.000Z' },
+        ],
+        'notes persisted after reopen',
+      );
+      await reopened.close();
+    },
+  },
+  {
+    name: 'archives and restores campaigns per installation and per member across reopen',
+    async run(open) {
+      const c1 = '11111111-1111-4111-8111-111111111111';
+      const c2 = '22222222-2222-4222-8222-222222222222';
+      const m1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const m2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const t1 = '2026-12-29T10:00:00.000Z';
+      const t2 = '2026-12-29T10:05:00.000Z';
+
+      const device = await open('main');
+      equal(await device.archived(), [], 'starts empty');
+
+      // Installation-wide archive (default memberId '').
+      await device.setArchived(c1, true, t1);
+      // Independent per-member archives on the same campaign.
+      await device.setArchived(c2, true, t1, m1);
+      await device.setArchived(c2, true, t2, m2);
+      equal(
+        await device.archived(),
+        [
+          { campaignId: c1, memberId: '', archivedAt: t1 },
+          { campaignId: c2, memberId: m1, archivedAt: t1 },
+          { campaignId: c2, memberId: m2, archivedAt: t2 },
+        ],
+        'archived rows sorted',
+      );
+
+      // Restoring one member leaves the other archived; restoring installation-wide works.
+      await device.setArchived(c2, false, t2, m1);
+      await device.setArchived(c1, false, t2);
+      await device.close();
+
+      const archiveClosed = await device.setArchived(c1, true, t2).then(
+        () => false,
+        () => true,
+      );
+      equal(archiveClosed, true, 'closed device refuses setArchived');
+
+      const reopened = await open('main');
+      equal(
+        await reopened.archived(),
+        [{ campaignId: c2, memberId: m2, archivedAt: t2 }],
+        'restoration persisted after reopen',
+      );
+      await reopened.close();
+    },
+  },
 ];
 
 function equal(actual: unknown, expected: unknown, what: string): void {

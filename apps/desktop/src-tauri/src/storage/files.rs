@@ -37,8 +37,24 @@ pub fn sync(path: &Path) -> Result<()> {
 }
 
 /// Replaces `to` with `from` in one step, so a crash leaves one or the other.
+///
+/// Never deletes `to` before renaming. On Windows, `std::fs::rename` calls
+/// `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`, and clearing the read-only bit
+/// before a single retry avoids failing on read-only targets without creating a gap.
 pub fn replace(from: &Path, to: &Path) -> Result<()> {
-    fs::rename(from, to)?;
+    match fs::rename(from, to) {
+        Ok(()) => {}
+        #[cfg(windows)]
+        Err(error) if error.kind() == ErrorKind::PermissionDenied && to.exists() => {
+            let mut perms = fs::metadata(to)?.permissions();
+            if perms.readonly() {
+                perms.set_readonly(false);
+                fs::set_permissions(to, perms)?;
+            }
+            fs::rename(from, to)?;
+        }
+        Err(error) => return Err(error),
+    }
     to.parent().map_or(Ok(()), sync_folder)
 }
 

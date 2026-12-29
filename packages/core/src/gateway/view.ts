@@ -1,3 +1,4 @@
+import { filterValueForViewer } from '../links/links';
 import type { StoredChange } from '../storage/changes';
 import { targetKey } from '../storage/parse';
 import type {
@@ -12,7 +13,18 @@ import type {
 import { CAMPAIGN_TYPE, MEMBER_TYPE, SCHEMA_VERSION, type Access } from './access';
 
 /** The record types a person can create. Players never receive a type not listed here. */
-export const CONTENT_TYPES = ['entry', 'note', 'session', 'map', 'scene'];
+export const CONTENT_TYPES = [
+  'entry',
+  'note',
+  'session',
+  'map',
+  'scene',
+  'character',
+  'encounter',
+  'quest',
+  'calendar',
+  'asset',
+];
 const KNOWN_TYPES = [...CONTENT_TYPES, CAMPAIGN_TYPE, MEMBER_TYPE];
 
 /**
@@ -28,11 +40,14 @@ export type PlayerRecord = {
 /**
  * What one person may see of a record, or nothing if that is how a missing one must look.
  * Denies by default. `history` is needed only if the record has conflicts.
+ * When `visibleRecordIds` is supplied, every internal `sable:record/<id>` link pointing to
+ * a record outside that set is filtered out inside the gateway (ADR 0012).
  */
 export function playerView(
   access: Access,
   record: StoredRecord,
   history: StoredChange[],
+  visibleRecordIds?: ReadonlySet<string>,
 ): PlayerRecord | undefined {
   const { header } = record;
   if ('erased' in header || 'deletedAt' in header) return;
@@ -56,19 +71,49 @@ export function playerView(
   if (!all<HeaderValue>(headerRef, header, (value) => maySeeRecord(access, value)))
     return;
 
+  const canSeeName = visibleRecordIds
+    ? (id: string) => visibleRecordIds.has(id)
+    : undefined;
+
   const sections = record.parts.flatMap((part) => {
     if ('erased' in part || 'deletedAt' in part) return [];
     const { key, data } = part;
     const ref: PartRef = { kind: 'part', recordId: header.id, key };
-    return all<PartValue>(ref, part, ({ audience }) => maySeePart(access, audience))
-      ? [{ key, data }]
-      : [];
+    if (!all<PartValue>(ref, part, ({ audience }) => maySeePart(access, audience))) {
+      return [];
+    }
+    return [{ key, data: canSeeName ? filterValueForViewer(data, canSeeName) : data }];
   });
   // Even that a record exists is hidden, unless something in it is visible.
   if (sections.length === 0) return;
   // The stored order can reveal when a section was first written, before it was shared.
   sections.sort((a, b) => compare(a.key, b.key));
   return { id: header.id, type: header.type, sections };
+}
+
+/** Section keys that can carry a record's canonical display name for ADR 0012 link visibility. */
+const NAME_SECTION_KEYS = new Set(['meta', 'profile', 'name', 'title']);
+
+/**
+ * Returns true iff the viewer-filtered record exposes a readable, non-empty name/title.
+ * Implements ADR 0012: "A target counts as visible only if the viewer can read its name."
+ */
+export function hasVisibleName(record: PlayerRecord): boolean {
+  for (const section of record.sections) {
+    if (!NAME_SECTION_KEYS.has(section.key)) continue;
+    const { data } = section;
+    if (typeof data === 'string' && data.trim().length > 0) return true;
+    if (typeof data === 'object' && data !== null && !Array.isArray(data)) {
+      const fields = data as Record<string, unknown>;
+      if (typeof fields['name'] === 'string' && fields['name'].trim().length > 0) {
+        return true;
+      }
+      if (typeof fields['title'] === 'string' && fields['title'].trim().length > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /** Sorts records by ID, so the order says nothing about when they were written. */

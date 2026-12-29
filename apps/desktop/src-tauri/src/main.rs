@@ -97,8 +97,18 @@ fn main() {
             campaigns::save_entry,
             campaigns::remove_entry,
             campaigns::unlock_entry,
+            campaigns::device_notes,
+            campaigns::save_device_note,
+            campaigns::archived_campaigns,
+            campaigns::set_campaign_archived,
             campaigns::find_campaigns,
             campaigns::inspect_campaign,
+            campaigns::put_campaign_asset,
+            campaigns::get_campaign_asset,
+            campaigns::has_campaign_asset,
+            campaigns::stat_campaign_asset,
+            campaigns::list_campaign_assets,
+            campaigns::delete_campaign_asset,
             #[cfg(feature = "spike")]
             save_spike_report,
             #[cfg(feature = "storage-test")]

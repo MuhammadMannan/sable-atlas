@@ -1,4 +1,25 @@
 /**
+ * What this device remembers about a campaign (ADR 0014). The member ID is only a hint
+ * and gives no access rights: the gateway always reads roles from the campaign database.
+ */
+export type DeviceNote = {
+  campaignId: string;
+  memberId: string | null;
+  lastOpened: string | null;
+};
+
+/**
+ * Device-local archived state for a campaign (ADR 0014). An empty `memberId` (`""`) means
+ * installation-wide until members can be distinguished reliably. Archiving is reversible
+ * and gives or removes no access.
+ */
+export type ArchivedCampaign = {
+  campaignId: string;
+  memberId: string;
+  archivedAt: string;
+};
+
+/**
  * What this installation keeps for itself, apart from every campaign (ADR 0014). Only trusted
  * code may hold it. The installation ID says where a change was made and gives no access.
  */
@@ -22,6 +43,19 @@ export type DevicePort = {
    * someone else keeps it longer than `waitMs`. It is freed if the tab or app dies.
    */
   lockEntry(campaignId: string, waitMs: number): Promise<LockedEntry | undefined>;
+
+  /** Device-local notes (member hint & last opened timestamp) stored in layout-1 `notes`. */
+  notes(): Promise<DeviceNote[]>;
+  saveNote(note: DeviceNote): Promise<void>;
+
+  /** Device-local archived flags stored in layout-1 `archived` (ADR 0014). */
+  archived(): Promise<ArchivedCampaign[]>;
+  setArchived(
+    campaignId: string,
+    archived: boolean,
+    at: string,
+    memberId?: string,
+  ): Promise<void>;
 
   /** Also frees every lock taken through it. */
   close(): Promise<void>;

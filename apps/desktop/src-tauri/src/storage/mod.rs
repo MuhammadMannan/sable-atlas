@@ -4,6 +4,7 @@
 //! The rules for changes are in `packages/core`. This module only loads, saves and cleans up.
 //! The webview calls a fixed set of commands and can't send SQL or paths.
 
+mod assets;
 mod campaign;
 mod catalog;
 pub mod commands;

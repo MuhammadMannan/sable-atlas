@@ -1,6 +1,8 @@
 import type {
+  ArchivedCampaign,
   CatalogEntry,
   DeviceContents,
+  DeviceNote,
   DevicePort,
   LockedEntry,
   OpenedDevice,
@@ -142,11 +144,96 @@ class IndexedDbDevice implements DevicePort {
     return lockEntry(this.database, campaignId, free);
   }
 
+  async notes(): Promise<DeviceNote[]> {
+    this.ensureOpen();
+    const store = this.database.transaction('notes').objectStore('notes');
+    const rows = (await done(store.getAll())) as DeviceNote[];
+    return rows
+      .map((row) => ({
+        campaignId: row.campaignId,
+        memberId: row.memberId,
+        lastOpened: row.lastOpened,
+      }))
+      .sort((a, b) => a.campaignId.localeCompare(b.campaignId));
+  }
+
+  async saveNote(note: DeviceNote): Promise<void> {
+    this.ensureOpen();
+    if (!UUID.test(note.campaignId)) {
+      throw new Error('The campaign ID must be a lowercase UUID.');
+    }
+    const row: DeviceNote = {
+      campaignId: note.campaignId,
+      memberId: note.memberId,
+      lastOpened: note.lastOpened,
+    };
+    const transaction = this.database.transaction('notes', 'readwrite', {
+      durability: 'strict',
+    });
+    const end = completed(transaction);
+    end.catch(() => undefined);
+    await queueWrites(transaction, () => {
+      transaction.objectStore('notes').put(row);
+    });
+    await end;
+  }
+
+  async archived(): Promise<ArchivedCampaign[]> {
+    this.ensureOpen();
+    const store = this.database.transaction('archived').objectStore('archived');
+    const rows = (await done(store.getAll())) as ArchivedCampaign[];
+    return rows
+      .map((row) => ({
+        campaignId: row.campaignId,
+        memberId: row.memberId,
+        archivedAt: row.archivedAt,
+      }))
+      .sort(
+        (a, b) =>
+          a.campaignId.localeCompare(b.campaignId) ||
+          a.memberId.localeCompare(b.memberId),
+      );
+  }
+
+  async setArchived(
+    campaignId: string,
+    archived: boolean,
+    at: string,
+    memberId = '',
+  ): Promise<void> {
+    this.ensureOpen();
+    if (!UUID.test(campaignId)) {
+      throw new Error('The campaign ID must be a lowercase UUID.');
+    }
+    if (archived && at.length === 0) {
+      throw new Error('An archive timestamp is required.');
+    }
+    const transaction = this.database.transaction('archived', 'readwrite', {
+      durability: 'strict',
+    });
+    const end = completed(transaction);
+    end.catch(() => undefined);
+    await queueWrites(transaction, () => {
+      const store = transaction.objectStore('archived');
+      if (archived) {
+        const row: ArchivedCampaign = { campaignId, memberId, archivedAt: at };
+        store.put(row);
+      } else {
+        store.delete([campaignId, memberId]);
+      }
+    });
+    await end;
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     this.database.close();
     await Promise.all([...this.updating].map((free) => free()));
     await this.release();
+  }
+
+  private ensureOpen(): void {
+    if (this.closed) throw new Error('The device database is closed.');
   }
 }
 

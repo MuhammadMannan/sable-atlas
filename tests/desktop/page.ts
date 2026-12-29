@@ -1,6 +1,7 @@
 import { recoverDevice } from '@sable/core';
 import type { ChangeSet, DevicePort, StoredChange } from '@sable/core';
 import {
+  assetTests,
   catalogTests,
   deviceTests,
   gatewayTests,
@@ -9,6 +10,7 @@ import {
   type TestDatabase,
 } from '@sable/core/testing';
 import { invoke } from '@tauri-apps/api/core';
+import { openSqliteAssetStore } from '../../apps/client/src/platform/sqlite/assets';
 import { openSqliteDevice } from '../../apps/client/src/platform/sqlite/device';
 import { sqliteCampaigns } from '../../apps/client/src/platform/sqlite/finder';
 import { sqliteRecovery } from '../../apps/client/src/platform/sqlite/recovery';
@@ -368,6 +370,21 @@ const modes: Record<string, () => Promise<unknown>> = {
         const world = await openCatalogWorld(`catalog-${String(index)}`);
         await test.run(world);
         await world.device.close();
+      });
+    }
+    for (const test of assetTests) {
+      await run(`assets: ${test.name}`, async () => {
+        const folders = new Map<string, string>();
+        await test.run(async (campaignId) => {
+          let folder = folders.get(campaignId);
+          if (!folder) {
+            folder = newFolder();
+            const store = await open(folder, [], folder);
+            await store.close();
+            folders.set(campaignId, folder);
+          }
+          return openSqliteAssetStore(folder);
+        });
       });
     }
     for (const [name, action] of Object.entries(scenarios)) {

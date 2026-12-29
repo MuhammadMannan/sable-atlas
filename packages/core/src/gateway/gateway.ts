@@ -1,3 +1,4 @@
+import { extractRecordIdsFromValue } from '../links/links';
 import type { StoredChange } from '../storage/changes';
 import { copyJson } from '../storage/json';
 import { fail, ids, object, targetKey, text } from '../storage/parse';
@@ -5,7 +6,7 @@ import type { CurrentVersions, StoragePort } from '../storage/port';
 import type { StoredRecord } from '../storage/records';
 import { accessOf, type Access, type Role, type Stamp } from './access';
 import { commands, type Planned } from './commands';
-import { byId, playerView, type PlayerRecord } from './view';
+import { byId, hasVisibleName, playerView, type PlayerRecord } from './view';
 
 /**
  * Not allowed, not there, a command ID used for something else, or one whose content was
@@ -23,6 +24,8 @@ export type Response =
   /** Players and spectators get only what they may see. A missing record is left out. */
   | { status: 'ok'; view: 'player'; records: PlayerRecord[] }
   | { status: 'ok'; view: 'dm'; records: StoredRecord[] }
+  /** Caller's own current role only, read fresh from campaign storage. */
+  | { status: 'ok'; view: 'self'; role: Role }
   /** DM only. Oldest first. */
   | { status: 'ok'; view: 'dm'; history: StoredChange[] }
   | Refused
@@ -40,6 +43,7 @@ export type Session = {
    * - `{ type: 'read', name: 'records', payload: { ids } }`
    * - `{ type: 'read', name: 'list', payload: { type? } }`
    * - `{ type: 'read', name: 'history', payload: { recordId } }`
+   * - `{ type: 'read', name: 'self-access', payload: {} }`
    */
   handle(request: unknown): Promise<Response>;
 };
@@ -56,8 +60,8 @@ export type Gateway = {
 type Options = {
   store: StoragePort;
   campaignId: string;
-  /** Called once for each attempt to save. */
-  stamp: () => Stamp;
+  /** Called once for each attempt to save. May be async to persist sequence numbers. */
+  stamp: () => Stamp | Promise<Stamp>;
   /** Receives unexpected errors. They may contain campaign content. */
   report: (error: unknown) => void;
 };
@@ -66,7 +70,8 @@ type Request =
   | { kind: 'command'; roles: readonly Role[]; commandId: string; planned: Planned }
   | { kind: 'records'; ids: string[] }
   | { kind: 'list'; type?: string }
-  | { kind: 'history'; recordId: string };
+  | { kind: 'history'; recordId: string }
+  | { kind: 'self-access' };
 
 const REFUSED: Refused = { status: 'refused' };
 
@@ -89,8 +94,29 @@ export function createGateway({ store, campaignId, stamp, report }: Options): Ga
         return run(userId, request);
       case 'records': {
         const { access, records } = await load(userId, request.ids);
+        if (!access) return REFUSED;
         const found = request.ids.flatMap((id) => records.get(id) ?? []);
-        return access ? show(access, found) : REFUSED;
+        if (access.role === 'dm') return show(access, found, []);
+        // If any requested record references internal links, reload access, requested records,
+        // and potential link targets together from one snapshot (ADR 0004 & 0012).
+        const hasLinks = found.some((record) =>
+          record.parts.some(
+            (part) =>
+              'data' in part &&
+              !('deletedAt' in part) &&
+              extractRecordIdsFromValue(part.data).length > 0,
+          ),
+        );
+        if (!hasLinks) return show(access, found, []);
+        const all = await store.query({ by: 'all' });
+        const currentAccess = accessOf(
+          userId,
+          all.find(({ header }) => header.id === userId),
+        );
+        if (!currentAccess) return REFUSED;
+        const byRecordId = new Map(all.map((record) => [record.header.id, record]));
+        const currentFound = request.ids.flatMap((id) => byRecordId.get(id) ?? []);
+        return show(currentAccess, currentFound, all);
       }
       case 'list': {
         // Reads everything, so the user's access is from the same moment as the records.
@@ -103,7 +129,7 @@ export function createGateway({ store, campaignId, stamp, report }: Options): Ga
           ({ header }) =>
             type === undefined || ('type' in header && header.type === type),
         );
-        return show(access, found);
+        return show(access, found, all);
       }
       case 'history': {
         const history = await store.history(request.recordId);
@@ -111,20 +137,53 @@ export function createGateway({ store, campaignId, stamp, report }: Options): Ga
         const { access } = await load(userId, []);
         return access?.role === 'dm' ? { status: 'ok', view: 'dm', history } : REFUSED;
       }
+      case 'self-access': {
+        // Identity comes strictly from the session; returns only the caller's own role.
+        const { access } = await load(userId, []);
+        return access ? { status: 'ok', view: 'self', role: access.role } : REFUSED;
+      }
     }
   }
 
-  async function show(access: Access, records: StoredRecord[]): Promise<Response> {
+  async function show(
+    access: Access,
+    records: StoredRecord[],
+    snapshot: readonly StoredRecord[],
+  ): Promise<Response> {
     if (access.role === 'dm') {
       records.sort((a, b) => byId(a.header, b.header));
       return { status: 'ok', view: 'dm', records };
+    }
+    // Only inspect referenced link targets present in the supplied snapshot, and treat a
+    // target as visible only if the viewer can read its name (ADR 0004 & 0012).
+    const referencedIds = new Set<string>();
+    for (const record of records) {
+      for (const part of record.parts) {
+        if ('data' in part && !('deletedAt' in part)) {
+          for (const targetId of extractRecordIdsFromValue(part.data)) {
+            referencedIds.add(targetId);
+          }
+        }
+      }
+    }
+    const visibleNameIds = new Set<string>();
+    if (referencedIds.size > 0) {
+      for (const candidate of snapshot) {
+        if (!referencedIds.has(candidate.header.id)) continue;
+        const history =
+          candidate.conflicts.length > 0 ? await store.history(candidate.header.id) : [];
+        const view = playerView(access, candidate, history);
+        if (view && hasVisibleName(view)) {
+          visibleNameIds.add(candidate.header.id);
+        }
+      }
     }
     const views = await Promise.all(
       records.map(async (record) => {
         // A saved version never changes, except that erasing removes it, which hides it.
         const history =
           record.conflicts.length > 0 ? await store.history(record.header.id) : [];
-        return playerView(access, record, history);
+        return playerView(access, record, history, visibleNameIds);
       }),
     );
     const visible = views.filter((view) => view !== undefined).sort(byId);
@@ -144,7 +203,8 @@ export function createGateway({ store, campaignId, stamp, report }: Options): Ga
       if (!ops) return REFUSED;
 
       const { checks } = access;
-      const change = { ...stamp(), commandId, actorId: userId, checks, ops };
+      const nextStamp = await stamp();
+      const change = { ...nextStamp, commandId, actorId: userId, checks, ops };
       const result = await store.commit(change);
       switch (result.status) {
         case 'saved':
@@ -221,6 +281,10 @@ function readRequest(input: unknown): Request {
     case 'history': {
       const fields = object(payload, 'payload', ['recordId']);
       return { kind: name, recordId: text(fields['recordId'], 'recordId') };
+    }
+    case 'self-access': {
+      object(payload, 'payload', []);
+      return { kind: name };
     }
     default:
       return fail('unknown read');

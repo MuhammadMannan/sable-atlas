@@ -1,3 +1,4 @@
+import { validateValueLinks } from '../links/links';
 import type { ChangeSet, Check } from '../storage/changes';
 import type { StoragePort } from '../storage/port';
 import type { PartRef, StoredRecord } from '../storage/records';
@@ -56,6 +57,13 @@ export function accessOf(
 /** What trusted code adds to every change. None of it comes from a request. */
 export type Stamp = Pick<ChangeSet, 'changeId' | 'replicaId' | 'seq' | 'at'>;
 
+export type CampaignProfileInput = {
+  name: string;
+  cover?: string | null;
+  ruleset?: string | null;
+  description?: string;
+};
+
 /**
  * Creates an empty campaign and makes one user its DM. For the app itself, never for a
  * request: it is the only write that nobody's stored access allows. It works once, because
@@ -66,6 +74,7 @@ export async function createCampaign(
   campaignId: string,
   dmId: string,
   stamp: Stamp,
+  profile?: CampaignProfileInput,
 ): Promise<'created' | 'exists'> {
   const header = (type: string) => ({
     campaignId,
@@ -74,6 +83,40 @@ export async function createCampaign(
     status: 'published' as const,
     createdBy: dmId,
   });
+  const extraOps: ChangeSet['ops'] = [];
+  if (profile) {
+    const profileData = {
+      name: profile.name,
+      cover: profile.cover ?? null,
+      ruleset: profile.ruleset ?? null,
+    };
+    const profileLinks = validateValueLinks(profileData);
+    if (!profileLinks.valid) throw new Error(profileLinks.reason);
+    extraOps.push({
+      target: { kind: 'part', recordId: campaignId, key: 'profile' },
+      parents: [],
+      action: 'put',
+      value: {
+        // New campaign content defaults to DM only until explicitly shared (ADR 0004 & 0014).
+        audience: { kind: 'dm' },
+        data: profileData,
+      },
+    });
+    if (profile.description !== undefined) {
+      const descriptionData = { markdown: profile.description };
+      const descriptionLinks = validateValueLinks(descriptionData);
+      if (!descriptionLinks.valid) throw new Error(descriptionLinks.reason);
+      extraOps.push({
+        target: { kind: 'part', recordId: campaignId, key: 'description' },
+        parents: [],
+        action: 'put',
+        value: {
+          audience: { kind: 'dm' },
+          data: descriptionData,
+        },
+      });
+    }
+  }
   const result = await store.commit({
     ...stamp,
     commandId: stamp.changeId,
@@ -86,6 +129,7 @@ export async function createCampaign(
         action: 'put',
         value: header(CAMPAIGN_TYPE),
       },
+      ...extraOps,
       {
         target: { kind: 'header', recordId: dmId },
         parents: [],

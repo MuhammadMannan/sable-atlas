@@ -1,6 +1,10 @@
 export { catalogTests, rename, saveNew } from './device/catalog-suite';
 export type { CatalogWorld, TestStore } from './device/catalog-suite';
+export { memoryDevice, openMemoryDevice } from './device/memory.testing';
+export type { MemoryDevice } from './device/memory.testing';
 export { deviceTests } from './device/suite';
 export { gatewayTests } from './gateway/suite';
+export { assetTests } from './storage/assets-suite';
+export type { AssetTest } from './storage/assets-suite';
 export { storageTests } from './storage/suite';
 export type { StorageTest, TestDatabase } from './storage/suite';

@@ -12,17 +12,17 @@ use super::catalog::{Entry, entry_from};
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Note {
-    campaign_id: String,
-    member_id: Option<String>,
-    last_opened: Option<String>,
+    pub(super) campaign_id: String,
+    pub(super) member_id: Option<String>,
+    pub(super) last_opened: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Archived {
-    campaign_id: String,
-    member_id: String,
-    archived_at: String,
+    pub(super) campaign_id: String,
+    pub(super) member_id: String,
+    pub(super) archived_at: String,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]

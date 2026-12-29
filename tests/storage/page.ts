@@ -1,9 +1,11 @@
 import {
+  assetTests,
   catalogTests,
   deviceTests,
   gatewayTests,
   storageTests,
 } from '@sable/core/testing';
+import { openIndexedDbAssetStore } from '../../apps/client/src/platform/indexeddb/assets';
 import {
   backupScenarios,
   fill,
@@ -32,6 +34,7 @@ import {
   holdDevice,
   openCatalogWorld,
   openTestDevice,
+  remove,
   takeNumbers,
 } from './device';
 import {
@@ -75,6 +78,27 @@ const page = {
     if (test) return test.run(openTestDatabase);
     const catalogTest = catalogTests.find((item) => item.name === name);
     if (catalogTest) return catalogTest.run(await openCatalogWorld());
+    const assetTest = assetTests.find((item) => item.name === name);
+    if (assetTest) {
+      const runId = crypto.randomUUID();
+      const createdDbs: string[] = [];
+      try {
+        await assetTest.run(async (campaignId) => {
+          const dbName = `test-sable-assets-${runId}-${campaignId}`;
+          const opened = await openIndexedDbAssetStore(campaignId, { name: dbName });
+          if (opened.status !== 'open') {
+            throw new Error(`could not open test asset store: ${opened.status}`);
+          }
+          createdDbs.push(dbName);
+          return opened.store;
+        });
+        return;
+      } finally {
+        for (const dbName of createdDbs) {
+          await remove(dbName).catch(() => undefined);
+        }
+      }
+    }
     const deviceTest = deviceTests.find((item) => item.name === name);
     if (!deviceTest) throw new Error(`no shared test is called ${name}`);
     await deviceTest.run(openTestDevice);

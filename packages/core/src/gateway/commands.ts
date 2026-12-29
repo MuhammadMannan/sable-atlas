@@ -1,3 +1,4 @@
+import { validateValueLinks } from '../links/links';
 import type { Operation } from '../storage/changes';
 import {
   audience,
@@ -230,6 +231,8 @@ function someIds(input: unknown): string[] {
 /** New content is DM only until someone shares it. */
 function newValue(fields: Fields) {
   if (!('data' in fields)) fail('data is missing');
+  const linkCheck = validateValueLinks(fields['data']);
+  if (!linkCheck.valid) fail(linkCheck.reason);
   const shared = 'audience' in fields ? audience(fields['audience']) : undefined;
   return { audience: shared ?? { kind: 'dm' as const }, data: fields['data'] };
 }

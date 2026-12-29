@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import {
+  assetTests,
   catalogTests,
   deviceTests,
   gatewayTests,
@@ -69,6 +70,7 @@ const sharedSuites = {
   'The permission gateway over IndexedDB': gatewayTests,
   'The device database over IndexedDB': deviceTests,
   'The campaign catalog over IndexedDB': catalogTests,
+  'Asset storage over IndexedDB': assetTests,
 };
 
 for (const [title, tests] of Object.entries(sharedSuites)) {

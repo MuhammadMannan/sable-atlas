@@ -2,20 +2,35 @@ import { MemoryStore } from '../storage/memory';
 import type { StoredRecord } from '../storage/records';
 import type { CatalogWorld } from './catalog-suite';
 import { inspectRecords, type CampaignFinder } from './inspection';
-import type { CatalogEntry, DevicePort, LockedEntry } from './port';
+import type {
+  ArchivedCampaign,
+  CatalogEntry,
+  DeviceNote,
+  DevicePort,
+  LockedEntry,
+} from './port';
 
 /** The simplest things that keep the contracts, to check the shared tests themselves. */
 export type MemoryDevice = {
   id: string;
   last: number;
   entries: Map<string, CatalogEntry>;
+  notes: Map<string, DeviceNote>;
+  archived: Map<string, ArchivedCampaign>;
   /** Who waits for each held lock. */
   locks: Map<string, (() => void)[]>;
 };
 
 export function memoryDevice(number: number): MemoryDevice {
   const id = `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
-  return { id, last: 0, entries: new Map(), locks: new Map() };
+  return {
+    id,
+    last: 0,
+    entries: new Map(),
+    notes: new Map(),
+    archived: new Map(),
+    locks: new Map(),
+  };
 }
 
 export function openMemoryDevice(saved: MemoryDevice): DevicePort {
@@ -53,6 +68,42 @@ export function openMemoryDevice(saved: MemoryDevice): DevicePort {
       open = false;
       return Promise.resolve();
     },
+    notes: () =>
+      run(() =>
+        [...saved.notes.values()]
+          .map((note) => ({ ...note }))
+          .sort((a, b) => a.campaignId.localeCompare(b.campaignId)),
+      ),
+    saveNote: (note) =>
+      run(() => {
+        if (!note.campaignId) throw new Error('A campaign ID is required.');
+        saved.notes.set(note.campaignId, {
+          campaignId: note.campaignId,
+          memberId: note.memberId,
+          lastOpened: note.lastOpened,
+        });
+      }),
+    archived: () =>
+      run(() =>
+        [...saved.archived.values()]
+          .map((row) => ({ ...row }))
+          .sort(
+            (a, b) =>
+              a.campaignId.localeCompare(b.campaignId) ||
+              a.memberId.localeCompare(b.memberId),
+          ),
+      ),
+    setArchived: (campaignId, isArchived, at, memberId = '') =>
+      run(() => {
+        if (!campaignId) throw new Error('A campaign ID is required.');
+        const key = JSON.stringify([campaignId, memberId]);
+        if (isArchived) {
+          if (!at) throw new Error('An archive timestamp is required.');
+          saved.archived.set(key, { campaignId, memberId, archivedAt: at });
+        } else {
+          saved.archived.delete(key);
+        }
+      }),
   };
 }
 

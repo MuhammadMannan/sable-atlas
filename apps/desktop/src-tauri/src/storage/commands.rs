@@ -7,9 +7,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde::Serialize;
 use tauri::State;
 
+use super::assets::{
+    self, AssetMetadata, DeleteAssetResult, PutAssetResult, ReadAssetResult, StatAssetResult,
+};
 use super::campaign::{Campaign, Cleanup, Loaded, Needed, OpenStatus, SaveStatus, Writes};
 use super::catalog::{Entry, NewEntry};
-use super::contents::{Contents, Salvaged};
+use super::contents::{Archived, Contents, Note, Salvaged};
 use super::device::{self, Device};
 use super::inspect::{self, Found, Inspection};
 use super::layout::{DEVICE_LAYOUTS, LAYOUTS};
@@ -289,6 +292,34 @@ pub fn unlock_entry(storage: State<DeviceStorage>, token: u32) -> Result<()> {
 }
 
 #[tauri::command(async)]
+pub fn device_notes(storage: State<DeviceStorage>) -> Result<Vec<Note>> {
+    with_device(&storage, |device| device.notes())
+}
+
+#[tauri::command(async)]
+pub fn save_device_note(storage: State<DeviceStorage>, note: Note) -> Result<()> {
+    with_device(&storage, |device| device.save_note(&note))
+}
+
+#[tauri::command(async)]
+pub fn archived_campaigns(storage: State<DeviceStorage>) -> Result<Vec<Archived>> {
+    with_device(&storage, |device| device.archived())
+}
+
+#[tauri::command(async)]
+pub fn set_campaign_archived(
+    storage: State<DeviceStorage>,
+    campaign: &str,
+    member_id: &str,
+    archived: bool,
+    at: &str,
+) -> Result<()> {
+    with_device(&storage, |device| {
+        device.set_archived(campaign, member_id, archived, at)
+    })
+}
+
+#[tauri::command(async)]
 pub fn find_campaigns(storage: State<Storage>) -> Result<Found> {
     inspect::find(&storage.root).map_err(|error| error.to_string())
 }
@@ -330,6 +361,56 @@ pub fn end_recovery(storage: State<DeviceStorage>) {
 #[tauri::command(async)]
 pub fn close_device(storage: State<DeviceStorage>) {
     *storage.device() = None;
+}
+
+#[tauri::command(async)]
+pub fn put_campaign_asset(
+    storage: State<Storage>,
+    campaign: &str,
+    id: &str,
+    bytes: Vec<u8>,
+    mime_type: &str,
+    created_at: &str,
+) -> Result<PutAssetResult> {
+    assets::put_asset(&storage.root, campaign, id, &bytes, mime_type, created_at)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn get_campaign_asset(
+    storage: State<Storage>,
+    campaign: &str,
+    id: &str,
+) -> Result<ReadAssetResult> {
+    assets::get_asset(&storage.root, campaign, id).map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn has_campaign_asset(storage: State<Storage>, campaign: &str, id: &str) -> Result<bool> {
+    assets::has_asset(&storage.root, campaign, id).map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn stat_campaign_asset(
+    storage: State<Storage>,
+    campaign: &str,
+    id: &str,
+) -> Result<StatAssetResult> {
+    assets::stat_asset(&storage.root, campaign, id).map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn list_campaign_assets(storage: State<Storage>, campaign: &str) -> Result<Vec<AssetMetadata>> {
+    assets::list_assets(&storage.root, campaign).map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn delete_campaign_asset(
+    storage: State<Storage>,
+    campaign: &str,
+    id: &str,
+) -> Result<DeleteAssetResult> {
+    assets::delete_asset(&storage.root, campaign, id).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

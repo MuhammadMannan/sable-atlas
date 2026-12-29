@@ -555,6 +555,11 @@ class Stopper {
       takeNumber: () => before(() => device.takeNumber()),
       entries: () => before(() => device.entries()),
       markForCheck: (ids) => before(() => device.markForCheck(ids)),
+      notes: () => before(() => device.notes()),
+      saveNote: (note) => before(() => device.saveNote(note)),
+      archived: () => before(() => device.archived()),
+      setArchived: (campaignId, archived, at, memberId) =>
+        before(() => device.setArchived(campaignId, archived, at, memberId)),
       close: () => device.close(),
       lockEntry: (id, waitMs) =>
         before(async () => {
@@ -593,6 +598,11 @@ function failingAfterMark(device: DevicePort): DevicePort {
     takeNumber: () => device.takeNumber(),
     entries: () => device.entries(),
     markForCheck: (ids) => device.markForCheck(ids),
+    notes: () => device.notes(),
+    saveNote: (note) => device.saveNote(note),
+    archived: () => device.archived(),
+    setArchived: (campaignId, archived, at, memberId) =>
+      device.setArchived(campaignId, archived, at, memberId),
     close: () => device.close(),
     async lockEntry(id, waitMs) {
       const entry = await device.lockEntry(id, waitMs);
