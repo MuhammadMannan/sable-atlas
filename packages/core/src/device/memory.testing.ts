@@ -117,6 +117,14 @@ export function memoryWorld(): CatalogWorld {
       stores.set(campaignId, store);
       return Promise.resolve({ store, close: () => Promise.resolve() });
     },
+    createNew: (campaignId) => {
+      if (stores.has(campaignId)) return Promise.resolve({ status: 'exists' });
+      const store = Object.assign(new MemoryStore(campaignId), {
+        close: () => undefined,
+      });
+      stores.set(campaignId, store);
+      return Promise.resolve({ status: 'created', store });
+    },
     async openExisting(campaignId) {
       const store = stores.get(campaignId);
       if (!store) return { status: 'missing' };

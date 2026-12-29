@@ -12,6 +12,7 @@ import {
 import { indexedDbCampaigns } from '../../apps/client/src/platform/indexeddb/finder';
 import {
   CAMPAIGN_PREFIX,
+  createIndexedDbStore,
   openIndexedDbStore,
 } from '../../apps/client/src/platform/indexeddb/store';
 import { beforeOpening, change, databases } from './backup';
@@ -45,6 +46,7 @@ export async function openCatalogWorld(): Promise<CatalogWorld> {
     campaigns: indexedDbCampaigns,
     newId: () => crypto.randomUUID(),
     openStore: openCampaign,
+    createNew: createIndexedDbStore,
     openExisting: openIndexedDbStore,
   };
 }

@@ -7,8 +7,8 @@ import type {
   DeviceRecovery,
   OpenedDevice,
 } from '@sable/core';
-import { saveNew, type CatalogWorld } from '@sable/core/testing';
-import { campaign, create } from './catalog';
+import { create, saveNew, type CatalogWorld } from '@sable/core/testing';
+import { campaign } from './catalog';
 import { equal } from './helpers';
 
 /*

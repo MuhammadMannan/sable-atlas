@@ -1,4 +1,10 @@
-export { catalogTests, openCampaign, rename, saveNew } from './device/catalog-suite';
+export {
+  catalogTests,
+  create,
+  openCampaign,
+  rename,
+  saveNew,
+} from './device/catalog-suite';
 export type { CatalogWorld, OpenedExisting, TestStore } from './device/catalog-suite';
 export { deletions, Steps } from './device/deletions';
 export { deviceTests } from './device/suite';

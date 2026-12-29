@@ -6,6 +6,7 @@ import type { CatalogDetails, CatalogEntry, DevicePort, LockedEntry } from './po
 const WAIT_MS = 5000;
 
 type Reader = Pick<StoragePort, 'get'>;
+type Closable = { close(): void | Promise<void> };
 
 export type Busy = { status: 'busy' };
 
@@ -71,22 +72,48 @@ export class Catalog {
   }
 
   /**
-   * Runs `create`, which must save the whole campaign in one commit and return its store. If
-   * it fails or the app stops, `repair` finds out whether the campaign exists.
+   * Creates a campaign. `make` creates its empty database and leaves it open, or returns a
+   * reason if there is one already. `save` must then save the whole campaign in one commit. If
+   * that fails or the app stops, `repair` finds out whether the campaign exists.
+   *
+   * The campaign is opened first and the update lock taken second, as everywhere (ADR 0014).
+   * If the app stops between the two, an empty database stays that nothing lists.
    */
-  create<Store extends Reader>(
+  async create<Store extends Reader & Closable, Refused extends { status: string }>(
     campaignId: string,
-    create: () => Promise<Store>,
-  ): Promise<{ status: 'created'; store: Store } | { status: 'exists' } | Busy> {
-    return this.withLock(campaignId, async (entry) => {
-      if (await entry.read()) return { status: 'exists' };
-      const { status } = await this.campaigns.inspect(campaignId);
-      if (status !== 'missing') return { status: 'exists' };
-      await entry.save({ state: 'creating' });
-      const store = await create();
-      await copyDetails(campaignId, entry, store);
-      return { status: 'created', store };
-    });
+    {
+      make,
+      save,
+    }: {
+      make: () => Promise<{ status: 'created'; store: Store } | Refused>;
+      save: (store: Store) => Promise<unknown>;
+    },
+  ): Promise<
+    { status: 'created'; store: Store } | { status: 'exists' } | Refused | Busy
+  > {
+    // A listed campaign may be missing for now. An empty one must never take its place.
+    const entries = await this.device.entries();
+    if (entries.some((entry) => entry.campaignId === campaignId)) {
+      return { status: 'exists' };
+    }
+    const made = await make();
+    if (!('store' in made)) return made;
+    const { store } = made;
+    try {
+      const result = await this.withLock(campaignId, async (entry) => {
+        // Only a rebuild that just saw the new database can have listed it. Replacing that is
+        // right, because nobody else can have made this database.
+        await entry.save({ state: 'creating' });
+        await save(store);
+        await copyDetails(campaignId, entry, store);
+        return made;
+      });
+      if (result.status === 'busy') await store.close();
+      return result;
+    } catch (error) {
+      await store.close();
+      throw error;
+    }
   }
 
   /**
@@ -113,9 +140,8 @@ export class Catalog {
    * Opens an existing campaign, checks it and corrects its entry. `open` must create nothing,
    * and returns a reason if there is nothing to open.
    *
-   * The update lock comes second, because on desktop it leaves a file. Taken first, it would
-   * leave one for a campaign that doesn't exist. Nothing here waits for a campaign while it
-   * holds this lock, so the order can't make two windows wait for each other.
+   * The update lock comes second, as everywhere (ADR 0014). On desktop it leaves a file, so
+   * taken first it would leave one for a campaign that doesn't exist.
    */
   async open<Store extends Reader, Refused extends { status: string }>(
     campaignId: string,

@@ -15,6 +15,8 @@ export type CatalogWorld = {
   newId(): string;
   /** Opens a campaign's store, and creates its database if there is none. */
   openStore(campaignId: string): Promise<TestStore>;
+  /** Creates a campaign's empty database, and never touches an existing one. */
+  createNew(campaignId: string): Promise<CreatedNew>;
   /** Opens a campaign the way the app does: it creates nothing, and checks nothing yet. */
   openExisting(campaignId: string): Promise<OpenedExisting>;
 };
@@ -30,6 +32,18 @@ export type OpenedExisting =
         | 'backup-failed'
         | 'migration-failed'
         | 'corrupt'
+        | 'in-use';
+    };
+
+export type CreatedNew =
+  | { status: 'created'; store: StoragePort & { close(): void | Promise<void> } }
+  | {
+      status:
+        | 'exists'
+        | 'newer-version'
+        | 'blocked'
+        | 'backup-failed'
+        | 'migration-failed'
         | 'in-use';
     };
 
@@ -78,19 +92,25 @@ export const catalogTests: CatalogTest[] = [
     async run(world) {
       const catalog = new Catalog(world.device, world.campaigns);
       const never = () => Promise.reject(new Error('this must not run'));
+      const neither = { make: never, save: never };
       const listed = world.newId();
       const { close } = await create(world, listed, 'Listed');
       await close();
-      equal(await catalog.create(listed, never), { status: 'exists' }, 'a listed one');
+      equal(await catalog.create(listed, neither), { status: 'exists' }, 'a listed one');
       const unlisted = world.newId();
       await save(world, unlisted, 'Unlisted');
-      equal(await catalog.create(unlisted, never), { status: 'exists' }, 'another one');
+      const over = { make: () => world.createNew(unlisted), save: never };
+      equal(await catalog.create(unlisted, over), { status: 'exists' }, 'another one');
       equal(await entryOf(world, unlisted), undefined, 'its entry');
       // Its files are gone, but they may come back.
       const missing = world.newId();
       const details = { name: 'Lost', cover: null, revisions: '{}' };
       await edit(world, missing, (entry) => entry.save({ state: 'ready', details }));
-      equal(await catalog.create(missing, never), { status: 'exists' }, 'a missing one');
+      equal(
+        await catalog.create(missing, neither),
+        { status: 'exists' },
+        'a missing one',
+      );
     },
   },
   {
@@ -98,19 +118,21 @@ export const catalogTests: CatalogTest[] = [
     async run(world) {
       await stopEverywhere(async (stopper) => {
         const id = world.newId();
-        let opened: TestStore | undefined;
         const catalog = new Catalog(stopper.wrap(world.device), world.campaigns);
-        await catalog
-          .create(id, async () => {
-            stopper.step();
-            opened = await world.openStore(id);
-            // The database exists now, but nothing is saved in it.
-            stopper.step();
-            await saveNew(opened.store, id, 'Whole');
-            return opened.store;
+        const made = await catalog
+          .create(id, {
+            make: async () => {
+              stopper.step();
+              return world.createNew(id);
+            },
+            save: async (store) => {
+              // The database exists now, but nothing is saved in it.
+              stopper.step();
+              await saveNew(store, id, 'Whole');
+            },
           })
           .catch(ignoreStop);
-        await opened?.close();
+        if (made && 'store' in made) await made.store.close();
         const found = await world.campaigns.inspect(id);
         await new Catalog(world.device, world.campaigns).repair();
         const entry = await entryOf(world, id);
@@ -257,17 +279,27 @@ export const catalogTests: CatalogTest[] = [
     async run(world) {
       const id = world.newId();
       const other = new Catalog(world.device, world.campaigns);
-      let opened: TestStore | undefined;
-      await new Catalog(world.device, world.campaigns).create(id, async () => {
-        equal(statusOf(await other.repair(), id), 'busy', 'before it exists');
-        opened = await world.openStore(id);
-        const { campaigns } = await other.rebuild();
-        equal(statusOf(campaigns, id), 'busy', 'while it is empty');
-        equal((await entryOf(world, id))?.state, 'creating', 'the entry');
-        await saveNew(opened.store, id, 'Made');
-        return opened.store;
+      const made = await new Catalog(world.device, world.campaigns).create(id, {
+        make: async () => {
+          const created = await world.createNew(id);
+          // Nobody holds its update lock yet, so this looks at it and may list or drop it.
+          const seen = statusOf((await other.rebuild()).campaigns, id);
+          equal(
+            ['in-use', 'empty'].includes(String(seen)),
+            true,
+            `it is ${String(seen)}`,
+          );
+          return created;
+        },
+        save: async (store) => {
+          equal((await entryOf(world, id))?.state, 'creating', 'the entry');
+          const { campaigns } = await other.rebuild();
+          equal(statusOf(campaigns, id), 'busy', 'while it is empty');
+          await saveNew(store, id, 'Made');
+        },
       });
-      await opened?.close();
+      equal(made.status, 'created', 'the result');
+      if ('store' in made) await made.store.close();
       equal((await entryOf(world, id))?.details?.name, 'Made', 'afterwards');
     },
   },
@@ -285,7 +317,15 @@ export const catalogTests: CatalogTest[] = [
           { status: 'busy' },
           'opening',
         );
-        equal(await impatient.create(id, never), { status: 'busy' }, 'creating');
+      });
+      const other = world.newId();
+      await edit(world, other, async () => {
+        const save = () => Promise.reject(new Error('this must not run'));
+        const make = () => world.createNew(other);
+        const refused = await impatient.create(other, { make, save });
+        equal(refused, { status: 'busy' }, 'creating');
+        // It was closed again: on desktop this would otherwise be `in-use`.
+        equal(await world.campaigns.inspect(other), { status: 'empty' }, 'what is left');
       });
       const after = await impatient.change(id, store, () => rename(store, id, 'New'));
       equal(after.status, 'done', 'afterwards');
@@ -519,16 +559,18 @@ function stamp() {
 }
 
 /** Creates and lists a campaign. Its store stays open. */
-async function create(world: CatalogWorld, id: string, name: string): Promise<TestStore> {
-  let opened: TestStore | undefined;
-  const catalog = new Catalog(world.device, world.campaigns);
-  const { status } = await catalog.create(id, async () => {
-    opened = await world.openStore(id);
-    await saveNew(opened.store, id, name);
-    return opened.store;
+export async function create(
+  world: CatalogWorld,
+  id: string,
+  name: string,
+): Promise<TestStore> {
+  const made = await new Catalog(world.device, world.campaigns).create(id, {
+    make: () => world.createNew(id),
+    save: (store) => saveNew(store, id, name),
   });
-  if (!opened) throw new Error(`the campaign was not created: ${status}`);
-  return opened;
+  if (!('store' in made)) throw new Error(`the campaign was not created: ${made.status}`);
+  const { store } = made;
+  return { store, close: async () => store.close() };
 }
 
 /** Creates a campaign that the catalog doesn't know. */

@@ -65,6 +65,12 @@ pub fn test_open(
     storage.open(campaign, released.chain(extra_layouts).collect(), mode)
 }
 
+/// Lets the runner stop this copy of the app between two steps of the page.
+#[tauri::command(async)]
+pub fn test_pause(point: &str) {
+    super::faults::reached(point);
+}
+
 /// Holds the campaign's lock as another copy of the app does while it looks at the campaign.
 #[tauri::command(async)]
 pub fn test_look_elsewhere(storage: State<Storage>, campaign: &str, millis: u64) -> Result<()> {

@@ -1,6 +1,7 @@
 import { Catalog, createCampaign, createGateway } from '@sable/core';
 import type { ChangeSet, Operation, StoragePort } from '@sable/core';
 import {
+  create,
   deletions,
   openCampaign as openListed,
   saveNew,
@@ -13,7 +14,7 @@ import {
   openIndexedDbStore,
 } from '../../apps/client/src/platform/indexeddb/store';
 import { change as changeRaw, databases } from './backup';
-import { campaign, create } from './catalog';
+import { campaign } from './catalog';
 import { openCampaign, openCatalogWorld, remove } from './device';
 import { saveInPart } from './half-saves';
 import { equal } from './helpers';
@@ -200,17 +201,16 @@ export const openingScenarios: Record<string, () => Promise<void>> = {
       const what = `after ${String(writes)} writes`;
       const id = campaign(writes);
       const catalog = new Catalog(world.device, world.campaigns);
-      let close: (() => Promise<void>) | undefined;
       const failure = await catalog
-        .create(id, async () => {
-          const opened = await openCampaign(id);
-          close = opened.close;
-          await saveInPart(() => createIn(opened.store, id), writes, CREATION_WRITES);
-          throw new Error('the page closed');
+        .create(id, {
+          make: () => world.createNew(id),
+          save: async (store) => {
+            await saveInPart(() => createIn(store, id), writes, CREATION_WRITES);
+            throw new Error('the page closed');
+          },
         })
         .catch(String);
       equal(failure, 'Error: the page closed', 'creating');
-      await close?.();
 
       // Neither forgets it, whatever they can already read of it.
       await catalog.repair();
@@ -244,7 +244,8 @@ export const openingScenarios: Record<string, () => Promise<void>> = {
     const before = await dump(nameOf(id));
     const catalog = new Catalog(world.device, world.campaigns);
     const never = () => Promise.reject(new Error('this must not run'));
-    equal(await catalog.create(id, never), { status: 'exists' }, 'creating it again');
+    const over = { make: () => world.createNew(id), save: never };
+    equal(await catalog.create(id, over), { status: 'exists' }, 'creating it again');
     await catalog.rebuild();
     equal(await entryOf(world, id), { campaignId: id, state: 'check' }, 'the entry');
     equal(await dump(nameOf(id)), before, 'the campaign');

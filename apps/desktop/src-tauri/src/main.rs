@@ -115,6 +115,8 @@ fn main() {
             #[cfg(feature = "storage-test")]
             testing::test_look_elsewhere,
             #[cfg(feature = "storage-test")]
+            testing::test_pause,
+            #[cfg(feature = "storage-test")]
             testing::test_interrupt,
             #[cfg(feature = "storage-test")]
             testing::test_limit_pages,

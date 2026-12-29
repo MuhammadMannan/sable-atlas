@@ -123,6 +123,50 @@ async function pause(folder, mode, stopAt, during) {
   return JSON.parse(readFileSync(report, 'utf8'));
 }
 
+/**
+ * Stops one copy while it holds a lock and starts another. If that one stops too, both go on
+ * together. Otherwise it must end while the first is still stopped. Returns both reports.
+ */
+async function race(folder, [one, oneAt], [other, otherAt]) {
+  const copies = [];
+  const begin = (mode, stopAt, reportName) => {
+    const copy = start(folder, `race-${mode}`, stopAt, reportName);
+    copies.push(copy);
+    return { ...copy, stopAt, path: join(folder, reportName) };
+  };
+  const finish = async ({ child, ended, path }) => {
+    const timer = setTimeout(() => child.kill('SIGKILL'), LIMIT);
+    await ended;
+    clearTimeout(timer);
+    const report = existsSync(path) && JSON.parse(readFileSync(path, 'utf8'));
+    if (!report || report.error) throw new Error(report.error ?? 'there is no report');
+    return report;
+  };
+  const stopped = async ({ child, stopAt }) => {
+    const log = join(folder, 'log.txt');
+    const deadline = Date.now() + LIMIT;
+    const isStopped = () =>
+      existsSync(log) && readFileSync(log, 'utf8').includes(`stopped at ${stopAt}\n`);
+    while (!isStopped()) {
+      if (child.exitCode !== null || Date.now() > deadline) {
+        throw new Error(`it never got to ${stopAt}`);
+      }
+      await wait(20);
+    }
+  };
+  try {
+    const first = begin(one, oneAt, 'one.json');
+    await stopped(first);
+    const second = begin(other, otherAt, 'other.json');
+    const early = otherAt ? await stopped(second) : await finish(second);
+    writeFileSync(join(folder, 'go-on'), '');
+    return [await finish(first), early ?? (await finish(second))];
+  } finally {
+    for (const { child } of copies) child.kill('SIGKILL');
+    await Promise.all(copies.map(({ ended }) => ended));
+  }
+}
+
 function filesWith(folder, text) {
   return readdirSync(folder, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
@@ -327,9 +371,46 @@ await check('only one of two copies of the app can open a campaign', async (fold
   equal(await run(folder, 'open-campaign'), { status: 'open' }, 'afterwards');
 });
 
+// Every lock order that two copies of the app can meet in. If each waited for what the other
+// holds, the one that waits for the update lock would end as `busy`, so the exact results show
+// that this never happens.
+const held = 'campaign-held';
+const both = 'both-held';
+const races = [
+  // [what exists first, one copy and where it stops, another copy, the results, the name]
+  ['a campaign', 'open', held, 'repair', 'update-held', ['open', 'in-use'], 'Here'],
+  ['a campaign', 'rename', held, 'repair', 'update-held', ['done', 'in-use'], 'Renamed'],
+  ['nothing', 'create', held, 'repair', 'update-held', ['created', 'in-use'], 'Created'],
+  ['a campaign', 'open', held, 'create', '', ['open', 'exists'], 'Here'],
+  ['a campaign', 'open', both, 'rename', '', ['open', 'in-use'], 'Here'],
+  ['a campaign', 'open', both, 'repair', '', ['open', 'busy'], 'Here'],
+  ['a campaign', 'rename', both, 'open', '', ['done', 'in-use'], 'Renamed'],
+  ['nothing', 'create', held, 'open', '', ['created', 'in-use'], 'Created'],
+  ['nothing', 'create', both, 'open', '', ['created', 'in-use'], 'Created'],
+  ['nothing', 'create', held, 'create', '', ['created', 'in-use'], 'Created'],
+  ['nothing', 'create', both, 'create', '', ['created', 'exists'], 'Created'],
+  ['nothing', 'create', both, 'repair', '', ['created', 'busy'], 'Created'],
+];
+for (const [first, one, oneAt, other, otherAt, results, name] of races) {
+  const where = otherAt ? ` at ${otherAt}` : '';
+  await check(
+    `two copies, with ${first}: ${one} at ${oneAt}, ${other}${where}`,
+    async (folder) => {
+      if (first === 'a campaign') await run(folder, 'prepare-campaign');
+      const reports = await race(folder, [one, oneAt], [other, otherAt]);
+      equal(
+        reports.map(({ status }) => status),
+        results,
+        'the results',
+      );
+      equal(await run(folder, 'expect-listed'), { status: 'open', name }, 'afterwards');
+    },
+  );
+}
+
 const catalogStages = [
+  'creating, made',
   'creating, marked',
-  'creating, empty',
   'creating, saved',
   'renaming, marked',
   'renaming, saved',

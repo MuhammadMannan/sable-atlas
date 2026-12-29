@@ -1,10 +1,13 @@
-import { recoverDevice } from '@sable/core';
+import { Catalog, recoverDevice } from '@sable/core';
 import type { ChangeSet, DevicePort, StoredChange } from '@sable/core';
 import {
   catalogTests,
+  create,
   deviceTests,
   gatewayTests,
   openCampaign as openListed,
+  rename,
+  saveNew,
   storageTests,
   type CatalogWorld,
   type TestDatabase,
@@ -20,7 +23,6 @@ import {
 import {
   catalogStages,
   changeCatalogAndStop,
-  create,
   expectLocked,
   expectRepaired,
   expectSharedCatalog,
@@ -114,6 +116,8 @@ async function openDevice(name?: string) {
   return opened;
 }
 
+const pause = (point: string) => invoke('test_pause', { point });
+
 let deviceSets = 0;
 
 /** Device names start afresh for each shared test. */
@@ -130,6 +134,7 @@ async function openCatalogWorld(device?: string): Promise<CatalogWorld> {
     campaigns: sqliteCampaigns,
     newId: newFolder,
     openStore: openCampaign,
+    createNew: createSqliteStore,
     openExisting: openSqliteStore,
   };
 }
@@ -143,6 +148,7 @@ const recoveryWorld: RecoveryWorld = {
   campaigns: sqliteCampaigns,
   newId: newFolder,
   openStore: openCampaign,
+  createNew: createSqliteStore,
   openExisting: openSqliteStore,
   open: () => openSqliteDevice(),
   recovery: sqliteRecovery,
@@ -430,6 +436,20 @@ const modes: Record<string, () => Promise<unknown>> = {
     return {};
   },
 
+  /** After a race: the campaign opens, and its entry is right. */
+  async 'expect-listed'() {
+    const world = await openCatalogWorld();
+    await new Catalog(world.device, world.campaigns).repair();
+    const found = await world.campaigns.inspect(RESTARTED);
+    const { status, close } = await openListed(world, RESTARTED);
+    await close();
+    const entries = await world.device.entries();
+    if (found.status !== 'found') throw new Error(`the campaign is ${found.status}`);
+    const { details } = found;
+    equal(entries, [{ campaignId: RESTARTED, state: 'ready', details }], 'the entry');
+    return { status, name: details.name };
+  },
+
   /** The runner can stop the app partway, change the files and let it go on. */
   async 'open-campaign'() {
     const { status } = await openListed(await openCatalogWorld(), RESTARTED);
@@ -445,6 +465,65 @@ const modes: Record<string, () => Promise<unknown>> = {
 
   async 'list-campaigns'() {
     return { entries: await (await openCatalogWorld()).device.entries() };
+  },
+
+  // Two copies of the app run these at once. The runner stops either while it holds a lock.
+  async 'race-open'() {
+    const { device, campaigns } = await openCatalogWorld();
+    const result = await new Catalog(device, campaigns).open(RESTARTED, async () => {
+      const opened = await openSqliteStore(RESTARTED);
+      if (!('campaign' in opened)) return opened;
+      const { campaign } = opened;
+      await pause('campaign-held');
+      const check = async () => {
+        await pause('both-held');
+        return campaign.check();
+      };
+      return { ...opened, campaign: { check, close: () => campaign.close() } };
+    });
+    return { status: result.status };
+  },
+
+  async 'race-create'() {
+    const { device, campaigns } = await openCatalogWorld();
+    const result = await new Catalog(device, campaigns).create(RESTARTED, {
+      make: async () => {
+        const made = await createSqliteStore(RESTARTED);
+        if (made.status === 'created') await pause('campaign-held');
+        return made;
+      },
+      save: async (store) => {
+        await pause('both-held');
+        await saveNew(store, RESTARTED, 'Created');
+      },
+    });
+    return { status: result.status };
+  },
+
+  async 'race-rename'() {
+    const world = await openCatalogWorld();
+    const { status, store } = await openListed(world, RESTARTED);
+    if (!store) return { status };
+    await pause('campaign-held');
+    const catalog = new Catalog(world.device, world.campaigns);
+    const changed = await catalog.change(RESTARTED, store, async () => {
+      await pause('both-held');
+      await rename(store, RESTARTED, 'Renamed');
+    });
+    return { status: changed.status };
+  },
+
+  async 'race-repair'() {
+    const { device, campaigns } = await openCatalogWorld();
+    const finder = {
+      find: () => campaigns.find(),
+      inspect: async (id: string) => {
+        await pause('update-held');
+        return campaigns.inspect(id);
+      },
+    };
+    const looked = (await new Catalog(device, finder).rebuild()).campaigns;
+    return { status: looked.find(({ campaignId }) => campaignId === RESTARTED)?.status };
   },
 
   /** Several copies of the app do this at once. */
