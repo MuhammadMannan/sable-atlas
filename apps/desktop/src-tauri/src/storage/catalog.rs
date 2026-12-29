@@ -1,11 +1,12 @@
 //! The campaign catalog in the device database (docs/adr/0014). The rules for keeping it right
 //! are in `packages/core/src/device/catalog.ts`. This makes sure that an entry is only written
-//! by whoever holds its campaign's update lock.
+//! by whoever holds its campaign's update lock. The same goes for this device's note about it.
 
 use rusqlite::{OptionalExtension, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use super::campaign::Result;
+use super::contents::{Note, note_from};
 use super::device::Device;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -31,6 +32,13 @@ pub struct NewEntry {
     /// The table refuses anything but the three known states.
     state: String,
     details: Option<Details>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NewNote {
+    pub(super) member_id: Option<String>,
+    pub(super) last_opened: Option<String>,
 }
 
 const COLUMNS: &str = "SELECT campaign_id, state, name, cover, revisions FROM catalog";
@@ -136,6 +144,29 @@ impl Device {
         let id = self.locked(token)?;
         self.connection
             .execute("DELETE FROM catalog WHERE campaign_id = ?1", [id])?;
+        Ok(())
+    }
+    /// What this device remembers about the campaign. Removing the entry leaves it.
+    pub fn read_note(&self, token: u32) -> Result<Option<Note>> {
+        let id = self.locked(token)?;
+        Ok(self
+            .connection
+            .prepare_cached(
+                "SELECT campaign_id, member_id, last_opened FROM notes WHERE campaign_id = ?1",
+            )?
+            .query_row([id], note_from)
+            .optional()?)
+    }
+
+    pub fn save_note(&self, token: u32, note: &NewNote) -> Result<()> {
+        let id = self.locked(token)?;
+        self.connection
+            .prepare_cached(
+                "INSERT INTO notes (campaign_id, member_id, last_opened) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (campaign_id) DO UPDATE SET member_id = excluded.member_id,
+                     last_opened = excluded.last_opened",
+            )?
+            .execute((id, &note.member_id, &note.last_opened))?;
         Ok(())
     }
 }

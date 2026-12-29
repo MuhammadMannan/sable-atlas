@@ -7,8 +7,8 @@ import type {
   DeviceRecovery,
   OpenedDevice,
 } from '@sable/core';
-import { saveNew, type CatalogWorld } from '@sable/core/testing';
-import { campaign, create } from './catalog';
+import { create, saveNew, type CatalogWorld } from '@sable/core/testing';
+import { campaign } from './catalog';
 import { equal } from './helpers';
 
 /*
@@ -127,6 +127,13 @@ export async function expectRecovered(
   equal(await device.entries(), entries, 'the catalog');
   await new Catalog(device, world.campaigns).repair();
   equal(await device.entries(), entries, 'the catalog after a repair');
+  const note = await device.lockEntry(LISTED, 0);
+  equal(
+    await note?.readNote(),
+    { campaignId: LISTED, memberId: 'dm', lastOpened: null },
+    'the note',
+  );
+  await note?.release();
   await device.close();
   return device.installationId;
 }

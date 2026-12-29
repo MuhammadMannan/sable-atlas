@@ -1,3 +1,4 @@
+import { isWholeCreation } from '../gateway/creation';
 import { changesTo, commandKey, decideCommit } from './apply';
 import type { State, Writes } from './apply';
 import type { ChangeSet } from './changes';
@@ -12,13 +13,23 @@ import { buildRecord, matchesHistory, versionsOf } from './versions';
  *
  * It takes the change back and decides on it again. Anything that doesn't then come out
  * exactly as stored, and any deletion, returns undefined: nothing may be changed.
+ *
+ * A new campaign is finished only if the change is its whole creation. `isOnlyChange` says that
+ * the history holds nothing else.
  */
 export function finishChange(
   state: State,
   change: ChangeSet,
   campaignId: string,
+  isOnlyChange: boolean,
 ): Writes | undefined {
   if (change.ops.some(({ action }) => action !== 'put')) return undefined;
+  const createsCampaign = change.ops.some(
+    ({ target, parents }) =>
+      target.kind === 'header' && target.recordId === campaignId && parents.length === 0,
+  );
+  if (createsCampaign !== isOnlyChange) return undefined;
+  if (createsCampaign && !isWholeCreation(change, campaignId)) return undefined;
   const key = commandKey(change);
   const command = state.commands.get(key);
   if (command && (command === 'erased' || command.changeId !== change.changeId)) {

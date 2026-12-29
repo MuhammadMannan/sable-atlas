@@ -1,4 +1,4 @@
-import type { DevicePort } from './port';
+import type { DevicePort, LockedEntry } from './port';
 
 /** Opens the database of one device. A name that is new stands for a new device. */
 export type OpenTestDevice = (name: string) => Promise<DevicePort>;
@@ -56,6 +56,41 @@ export const deviceTests: DeviceTest[] = [
     },
   },
   {
+    name: 'a note stays after a restart and without its entry',
+    async run(open) {
+      const device = await open('main');
+      const entry = await lock(device);
+      equal(await entry.readNote(), undefined, 'before there is one');
+      await entry.save({ state: 'ready' });
+      await entry.saveNote({ memberId: 'dm', lastOpened: null });
+      await entry.saveNote({ memberId: 'dm', lastOpened: '2026-12-28T00:00:00.000Z' });
+      await entry.remove();
+      await entry.release();
+      const late = await entry.saveNote({ memberId: 'late', lastOpened: null }).then(
+        () => 'saved',
+        () => 'refused',
+      );
+      equal(late, 'refused', 'saving without the lock');
+      const read = await entry.readNote().then(
+        () => 'read',
+        () => 'refused',
+      );
+      equal(read, 'refused', 'reading without the lock');
+      await device.close();
+
+      const reopened = await open('main');
+      const again = await lock(reopened);
+      equal(
+        await again.readNote(),
+        { campaignId: ID, memberId: 'dm', lastOpened: '2026-12-28T00:00:00.000Z' },
+        'the note',
+      );
+      equal(await again.read(), undefined, 'the entry');
+      await again.release();
+      await reopened.close();
+    },
+  },
+  {
     name: 'a closed device gives out no numbers',
     async run(open) {
       const device = await open('main');
@@ -71,6 +106,14 @@ export const deviceTests: DeviceTest[] = [
     },
   },
 ];
+
+const ID = '00000000-0000-4000-9000-000000000001';
+
+async function lock(device: DevicePort): Promise<LockedEntry> {
+  const entry = await device.lockEntry(ID, 0);
+  if (!entry) throw new Error('the lock is taken');
+  return entry;
+}
 
 function equal(actual: unknown, expected: unknown, what: string): void {
   const [a, b] = [JSON.stringify(actual), JSON.stringify(expected)];

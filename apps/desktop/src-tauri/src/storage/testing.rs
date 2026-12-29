@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use rusqlite::Connection;
 use tauri::{AppHandle, State};
 
-use super::campaign::OpenStatus;
+use super::campaign::{LOCK, Mode, OpenStatus};
 use super::commands::{DeviceStorage, OpenedDevice, Storage};
 use super::faults;
 use super::layout::{DEVICE_LAYOUTS, LAYOUTS};
@@ -58,9 +58,30 @@ pub fn test_open(
     storage: State<Storage>,
     campaign: &str,
     extra_layouts: Vec<String>,
+    create: bool,
 ) -> Result<OpenStatus> {
     let released = LAYOUTS.iter().map(ToString::to_string);
-    storage.open(campaign, released.chain(extra_layouts).collect())
+    let mode = if create { Mode::Create } else { Mode::Existing };
+    storage.open(campaign, released.chain(extra_layouts).collect(), mode)
+}
+
+/// Lets the runner stop this copy of the app between two steps of the page.
+#[tauri::command(async)]
+pub fn test_pause(point: &str) {
+    super::faults::reached(point);
+}
+
+/// Holds the campaign's lock as another copy of the app does while it looks at the campaign.
+#[tauri::command(async)]
+pub fn test_look_elsewhere(storage: State<Storage>, campaign: &str, millis: u64) -> Result<()> {
+    let lock = fs::File::open(storage.root.join(campaign).join(LOCK))
+        .map_err(|error| error.to_string())?;
+    lock.try_lock_shared().map_err(|error| error.to_string())?;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(millis));
+        drop(lock);
+    });
+    Ok(())
 }
 
 #[tauri::command]

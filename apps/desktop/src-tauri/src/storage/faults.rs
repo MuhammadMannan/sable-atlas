@@ -41,12 +41,14 @@ mod active {
         fail_before(0);
     }
 
-    /// If the test asked for this point, says so in the log and waits to be killed.
+    /// If the test asked for this point, says so in the log and waits to be killed, or for a
+    /// file called `go-on` in the test's folder.
     pub fn reached(point: &str) {
         if std::env::var("SABLE_TEST_STOP_AT").is_ok_and(|wanted| wanted == point) {
             let _ = crate::storage::testing::test_log(&format!("stopped at {point}"));
-            loop {
-                std::thread::park();
+            let go_on = crate::storage::testing::folder().join("go-on");
+            while !go_on.exists() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
         }
     }

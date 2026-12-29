@@ -1,7 +1,7 @@
 import type { StoredChange } from '../storage/changes';
 import { copyJson } from '../storage/json';
 import { fail, ids, object, targetKey, text } from '../storage/parse';
-import type { CurrentVersions, StoragePort } from '../storage/port';
+import type { CurrentVersions, Inconsistent, StoragePort } from '../storage/port';
 import type { StoredRecord } from '../storage/records';
 import { accessOf, type Access, type Role, type Stamp } from './access';
 import { commands, type Planned } from './commands';
@@ -20,6 +20,8 @@ export type Response =
   /** Nothing was saved. Lists the current revisions of each stale target. DM only. */
   | { status: 'conflict'; stale: CurrentVersions[] }
   | { status: 'storage-full' }
+  /** Only for someone who may write. The campaign must be opened again before any other write. */
+  | Inconsistent
   /** Players and spectators get only what they may see. A missing record is left out. */
   | { status: 'ok'; view: 'player'; records: PlayerRecord[] }
   | { status: 'ok'; view: 'dm'; records: StoredRecord[] }
@@ -56,8 +58,8 @@ export type Gateway = {
 type Options = {
   store: StoragePort;
   campaignId: string;
-  /** Called once for each attempt to save. */
-  stamp: () => Stamp;
+  /** Called once for each attempt to save. The device saves the number first, so this may wait. */
+  stamp: () => Stamp | Promise<Stamp>;
   /** Receives unexpected errors. They may contain campaign content. */
   report: (error: unknown) => void;
 };
@@ -144,11 +146,12 @@ export function createGateway({ store, campaignId, stamp, report }: Options): Ga
       if (!ops) return REFUSED;
 
       const { checks } = access;
-      const change = { ...stamp(), commandId, actorId: userId, checks, ops };
+      const change = { ...(await stamp()), commandId, actorId: userId, checks, ops };
       const result = await store.commit(change);
       switch (result.status) {
         case 'saved':
         case 'storage-full':
+        case 'inconsistent':
           return { status: result.status };
         case 'already-saved': {
           // The store compares `checks` only when it saves, so look at the access again.

@@ -7,6 +7,13 @@ export type CurrentVersions = { target: TargetRef; current: string[] };
 /** There is no room for the change. Nothing was saved. */
 export type StorageFull = { status: 'storage-full' };
 
+/**
+ * A stored record that the change writes to or relies on doesn't match its history. Nothing was
+ * saved, and nothing should be until the campaign is opened again, which checks all of it. **Only
+ * the browser store looks for this** (ADR 0003).
+ */
+export type Inconsistent = { status: 'inconsistent' };
+
 export type CommitResult =
   | { status: 'saved' }
   /** The same command was committed before. Nothing changed. */
@@ -16,6 +23,7 @@ export type CommitResult =
   /** Nothing was saved. Lists each stale target. */
   | { status: 'conflict'; stale: CurrentVersions[] }
   | StorageFull
+  | Inconsistent
   | { status: 'invalid'; reason: string };
 
 export type ReceiveResult =
@@ -24,6 +32,7 @@ export type ReceiveResult =
   /** Nothing was saved. Send these first, then this change again. */
   | { status: 'missing'; changeIds: string[]; recordIds: string[] }
   | StorageFull
+  | Inconsistent
   | { status: 'invalid'; reason: string };
 
 export type IndexedQuery = { by: 'all' } | { by: 'type'; type: string };

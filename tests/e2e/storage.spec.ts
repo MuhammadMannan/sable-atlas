@@ -11,6 +11,7 @@ import { recoveryScenarios, type RecoveryStage } from '../storage/browser-recove
 import { catalogStages, type CatalogStage } from '../storage/catalog';
 import { deviceScenarios, type CreationStage } from '../storage/device';
 import { halfSaveScenarios, kinds, type Kind } from '../storage/half-saves';
+import { openingScenarios } from '../storage/opening';
 import type { StoragePage } from '../storage/page';
 import { scenarios } from '../storage/scenarios';
 
@@ -373,6 +374,45 @@ test.describe('Opening a campaign that was only partly saved', () => {
       await page.evaluate((item) => window.storagePage.runScenario(item), name);
     });
   }
+});
+
+test.describe('Opening a campaign in the browser', () => {
+  for (const name of Object.keys(openingScenarios)) {
+    test(name, async ({ page }) => {
+      await openPage(page);
+      await page.evaluate((item) => window.storagePage.runScenario(item), name);
+    });
+  }
+
+  test('closing the page while it looks for a campaign leaves nothing', async ({
+    context,
+  }) => {
+    const page = await openPage(await context.newPage());
+    await stopWhen(page, () =>
+      page.evaluate(() =>
+        window.storagePage.lookAndStop(() => {
+          console.log('here');
+        }),
+      ),
+    );
+    await page.close();
+    const next = await openPage(await context.newPage());
+    expect(await next.evaluate(() => window.storagePage.campaignDatabases())).toEqual([]);
+  });
+
+  test('of two tabs opening a half-saved campaign together, one finishes it', async ({
+    context,
+  }) => {
+    const tabs = await Promise.all(
+      [1, 2].map(async () => openPage(await context.newPage())),
+    );
+    await tabs[0]?.evaluate(() => window.storagePage.prepareTogether());
+    const [a = [], b = []] = await Promise.all(
+      tabs.map((tab) => tab.evaluate(() => window.storagePage.openTogether())),
+    );
+    expect(a.length).toBeGreaterThan(0);
+    expect(a.map((repaired, index) => repaired !== b[index])).toEqual(a.map(() => true));
+  });
 });
 
 test.describe('IndexedDB after restarting the browser', () => {

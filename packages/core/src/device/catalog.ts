@@ -6,8 +6,29 @@ import type { CatalogDetails, CatalogEntry, DevicePort, LockedEntry } from './po
 const WAIT_MS = 5000;
 
 type Reader = Pick<StoragePort, 'get'>;
+type Closable = { close(): void | Promise<void> };
 
 export type Busy = { status: 'busy' };
+
+/** A campaign that is open, but whose content nobody has looked at yet. */
+export type UncheckedCampaign<Store> = {
+  /**
+   * Finishes a change that was only partly saved, if that is certain, and gives out the store.
+   * Only for whoever holds the campaign's update lock. **What it compares depends on the
+   * platform** (ADR 0003). Unless the answer is `open`, it also closes the campaign.
+   */
+  check(): Promise<CheckedCampaign<Store>>;
+  /** Ends only this opening. One that was there before keeps working. */
+  close(): Promise<void>;
+};
+
+export type CheckedCampaign<Store> =
+  /** `repaired` means that the last change was only partly saved, and was finished now. */
+  | { status: 'open'; store: Store; repaired: boolean }
+  /** Records differ from their history, and it isn't certain why. Nothing was changed. */
+  | { status: 'inconsistent' }
+  /** No campaign was ever saved in it. Nothing was changed. */
+  | { status: 'empty' };
 
 /** `unreadable` means that looking failed, so nothing is known about the campaign. */
 export type Checked = {
@@ -51,22 +72,48 @@ export class Catalog {
   }
 
   /**
-   * Runs `create`, which must save the whole campaign in one commit and return its store. If
-   * it fails or the app stops, `repair` finds out whether the campaign exists.
+   * Creates a campaign. `make` creates its empty database and leaves it open, or returns a
+   * reason if there is one already. `save` must then save the whole campaign in one commit. If
+   * that fails or the app stops, `repair` finds out whether the campaign exists.
+   *
+   * The campaign is opened first and the update lock taken second, as everywhere (ADR 0014).
+   * If the app stops between the two, an empty database stays that nothing lists.
    */
-  create<Store extends Reader>(
+  async create<Store extends Reader & Closable, Refused extends { status: string }>(
     campaignId: string,
-    create: () => Promise<Store>,
-  ): Promise<{ status: 'created'; store: Store } | { status: 'exists' } | Busy> {
-    return this.withLock(campaignId, async (entry) => {
-      if (await entry.read()) return { status: 'exists' };
-      const { status } = await this.campaigns.inspect(campaignId);
-      if (status !== 'missing') return { status: 'exists' };
-      await entry.save({ state: 'creating' });
-      const store = await create();
-      await copyDetails(campaignId, entry, store);
-      return { status: 'created', store };
-    });
+    {
+      make,
+      save,
+    }: {
+      make: () => Promise<{ status: 'created'; store: Store } | Refused>;
+      save: (store: Store) => Promise<unknown>;
+    },
+  ): Promise<
+    { status: 'created'; store: Store } | { status: 'exists' } | Refused | Busy
+  > {
+    // A listed campaign may be missing for now. An empty one must never take its place.
+    const entries = await this.device.entries();
+    if (entries.some((entry) => entry.campaignId === campaignId)) {
+      return { status: 'exists' };
+    }
+    const made = await make();
+    if (!('store' in made)) return made;
+    const { store } = made;
+    try {
+      const result = await this.withLock(campaignId, async (entry) => {
+        // Only a rebuild that just saw the new database can have listed it. Replacing that is
+        // right, because nobody else can have made this database.
+        await entry.save({ state: 'creating' });
+        await save(store);
+        await copyDetails(campaignId, entry, store);
+        return made;
+      });
+      if (result.status === 'busy') await store.close();
+      return result;
+    } catch (error) {
+      await store.close();
+      throw error;
+    }
   }
 
   /**
@@ -90,19 +137,35 @@ export class Catalog {
   }
 
   /**
-   * Runs `open`, then corrects the entry if the campaign has changed. `open` returns nothing
-   * if the campaign can't be used. Holding the lock keeps `repair` in another window from
-   * reading the campaign at the same moment, which would make it look in use.
+   * Opens an existing campaign, checks it and corrects its entry. `open` must create nothing,
+   * and returns a reason if there is nothing to open.
+   *
+   * The update lock comes second, as everywhere (ADR 0014). On desktop it leaves a file, so
+   * taken first it would leave one for a campaign that doesn't exist.
    */
-  open<Store extends Reader>(
+  async open<Store extends Reader, Refused extends { status: string }>(
     campaignId: string,
-    open: () => Promise<Store | undefined>,
-  ): Promise<{ status: 'done'; store: Store | undefined } | Busy> {
-    return this.withLock(campaignId, async (entry) => {
-      const store = await open();
-      if (store) await copyDetails(campaignId, entry, store);
-      return { status: 'done', store };
-    });
+    open: () => Promise<
+      { status: 'unchecked'; campaign: UncheckedCampaign<Store> } | Refused
+    >,
+  ): Promise<CheckedCampaign<Store> | Refused | Busy> {
+    const opened = await open();
+    if (!('campaign' in opened)) return opened;
+    const { campaign } = opened;
+    try {
+      const result = await this.withLock(campaignId, async (entry) => {
+        const checked = await campaign.check();
+        if (checked.status === 'open') {
+          await copyDetails(campaignId, entry, checked.store);
+        }
+        return checked;
+      });
+      if (result.status === 'busy') await campaign.close();
+      return result;
+    } catch (error) {
+      await campaign.close();
+      throw error;
+    }
   }
 
   /**

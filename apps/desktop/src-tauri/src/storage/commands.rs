@@ -7,9 +7,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde::Serialize;
 use tauri::State;
 
-use super::campaign::{Campaign, Cleanup, Loaded, Needed, OpenStatus, SaveStatus, Writes};
-use super::catalog::{Entry, NewEntry};
-use super::contents::{Contents, Salvaged};
+use super::campaign::{Campaign, Cleanup, Loaded, Mode, Needed, OpenStatus, SaveStatus, Writes};
+use super::catalog::{Entry, NewEntry, NewNote};
+use super::contents::{Contents, Note, Salvaged};
 use super::device::{self, Device};
 use super::inspect::{self, Found, Inspection};
 use super::layout::{DEVICE_LAYOUTS, LAYOUTS};
@@ -48,20 +48,24 @@ impl Storage {
         action(campaign).map_err(|error| error.to_string())
     }
 
-    pub(super) fn open(&self, id: &str, layouts: Vec<String>) -> Result<OpenStatus> {
+    pub(super) fn open(&self, id: &str, layouts: Vec<String>, mode: Mode) -> Result<OpenStatus> {
         if !is_uuid(id) {
-            return Err("The campaign ID isn't valid.".into());
+            return match mode {
+                Mode::Create => Err("The campaign ID isn't valid.".into()),
+                Mode::Existing => Ok(OpenStatus::Missing),
+            };
         }
         let mut campaigns = self.campaigns();
         // The page may have been reloaded without closing its campaign.
         if let Some(campaign) = campaigns.get(id) {
-            return Ok(match campaign.is_migrating() {
-                true => OpenStatus::Migrated,
-                false => OpenStatus::Open,
+            return Ok(match mode {
+                Mode::Create => OpenStatus::Exists,
+                Mode::Existing if campaign.is_migrating() => OpenStatus::Migrated,
+                Mode::Existing => OpenStatus::AlreadyOpen,
             });
         }
-        let (status, campaign) =
-            Campaign::open(&self.root.join(id), layouts).map_err(|error| error.to_string())?;
+        let (status, campaign) = Campaign::open(&self.root.join(id), layouts, mode)
+            .map_err(|error| error.to_string())?;
         campaigns.extend(campaign.map(|campaign| (id.to_owned(), campaign)));
         Ok(status)
     }
@@ -167,9 +171,20 @@ pub(super) fn is_uuid(id: &str) -> bool {
         })
 }
 
+fn released_layouts() -> Vec<String> {
+    LAYOUTS.iter().map(ToString::to_string).collect()
+}
+
+/// Opens an existing campaign. Creates nothing.
 #[tauri::command(async)]
 pub fn open_campaign(storage: State<Storage>, campaign: &str) -> Result<OpenStatus> {
-    storage.open(campaign, LAYOUTS.iter().map(ToString::to_string).collect())
+    storage.open(campaign, released_layouts(), Mode::Existing)
+}
+
+/// Creates a campaign's folder and database, with nothing in it.
+#[tauri::command(async)]
+pub fn create_campaign(storage: State<Storage>, campaign: &str) -> Result<OpenStatus> {
+    storage.open(campaign, released_layouts(), Mode::Create)
 }
 
 #[tauri::command(async)]
@@ -281,6 +296,16 @@ pub fn save_entry(storage: State<DeviceStorage>, token: u32, entry: NewEntry) ->
 #[tauri::command(async)]
 pub fn remove_entry(storage: State<DeviceStorage>, token: u32) -> Result<()> {
     with_device(&storage, |device| device.remove_entry(token))
+}
+
+#[tauri::command(async)]
+pub fn read_note(storage: State<DeviceStorage>, token: u32) -> Result<Option<Note>> {
+    with_device(&storage, |device| device.read_note(token))
+}
+
+#[tauri::command(async)]
+pub fn save_note(storage: State<DeviceStorage>, token: u32, note: NewNote) -> Result<()> {
+    with_device(&storage, |device| device.save_note(token, &note))
 }
 
 #[tauri::command(async)]

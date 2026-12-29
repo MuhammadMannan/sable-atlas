@@ -46,12 +46,23 @@ export type CatalogEntry = {
   details?: CatalogDetails;
 };
 
-/** One campaign's entry, for whoever holds its lock. Nothing else may write an entry. */
+/** What this device remembers about a campaign. The member gives no rights. */
+export type DeviceNote = {
+  campaignId: string;
+  memberId: string | null;
+  lastOpened: string | null;
+};
+
+/** One campaign's entry and note, for whoever holds its lock. Nothing else may write them. */
 export type LockedEntry = {
   read(): Promise<CatalogEntry | undefined>;
   /** Replaces the entry. It is saved before this resolves. */
   save(entry: Omit<CatalogEntry, 'campaignId'>): Promise<void>;
+  /** Leaves the note, which can't be worked out again. */
   remove(): Promise<void>;
+  readNote(): Promise<DeviceNote | undefined>;
+  /** Replaces the note. It is saved before this resolves. */
+  saveNote(note: Omit<DeviceNote, 'campaignId'>): Promise<void>;
   release(): Promise<void>;
 };
 

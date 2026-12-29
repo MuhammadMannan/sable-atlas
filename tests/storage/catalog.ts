@@ -1,6 +1,12 @@
 import { Catalog } from '@sable/core';
 import type { CampaignFinder, CatalogEntry } from '@sable/core';
-import { rename, saveNew, type CatalogWorld, type TestStore } from '@sable/core/testing';
+import {
+  create,
+  openCampaign,
+  rename,
+  saveNew,
+  type CatalogWorld,
+} from '@sable/core/testing';
 import { equal } from './helpers';
 
 /*
@@ -22,8 +28,8 @@ type Expected = {
 };
 
 export const catalogStages = {
+  'creating, made': {},
   'creating, marked': { left: 'creating' },
-  'creating, empty': { left: 'creating' },
   'creating, saved': { left: 'creating', name: 'New' },
   'renaming, marked': { left: 'check', name: 'Old' },
   'renaming, saved': { left: 'check', name: 'New' },
@@ -51,12 +57,19 @@ export async function changeCatalogAndStop(
   };
   const catalog = catalogOf(world);
   if (action === 'creating') {
-    await catalog.create(CAMPAIGN, async () => {
-      if (at === 'marked') await stop();
-      const { store } = await world.openStore(CAMPAIGN);
-      if (at === 'empty') await stop();
-      await saveNew(store, CAMPAIGN, 'New');
-      return { get: stop };
+    await catalog.create(CAMPAIGN, {
+      make: async () => {
+        const made = await world.createNew(CAMPAIGN);
+        if (!('store' in made)) return made;
+        if (at === 'made') await stop();
+        const { store } = made;
+        const save = () => saveNew(store, CAMPAIGN, 'New');
+        return { status: made.status, store: { get: stop, close: stop, save } };
+      },
+      save: async (store) => {
+        if (at === 'marked') await stop();
+        await store.save();
+      },
     });
   }
   if (action === 'renaming') {
@@ -91,6 +104,11 @@ export async function expectLocked(world: CatalogWorld, stage: CatalogStage) {
   const busy = (await catalogOf(world).repair()).filter(
     ({ status }) => status === 'busy',
   );
+  // Nothing lists a campaign whose creation got no further than its empty database.
+  if (stage === 'creating, made') {
+    equal([before, busy], [[], []], `entries while ${stage}`);
+    return;
+  }
   equal(busy.length, 1, `locked campaigns while ${stage}`);
   const after = await entryOf(world, busy[0]?.campaignId ?? '');
   equal(
@@ -131,29 +149,25 @@ export async function shareCatalog(world: CatalogWorld): Promise<number[]> {
   const created: number[] = [];
   for (let number = 0; number < SHARED; number += 1) {
     const id = campaign(number);
-    let opened: TestStore | undefined;
-    const { status } = await catalog.create(id, async () => {
-      opened = await world.openStore(id);
-      await saveNew(opened.store, id, crypto.randomUUID());
-      return opened.store;
+    const made = await catalog.create(id, {
+      make: () => world.createNew(id),
+      save: (store) => saveNew(store, id, crypto.randomUUID()),
     });
-    await opened?.close();
-    if (status === 'busy') throw new Error('creating waited too long');
-    if (status === 'created') created.push(number);
+    if (made.status === 'busy') throw new Error('creating waited too long');
+    if ('store' in made) {
+      created.push(number);
+      await made.store.close();
+    }
     await catalog.repair();
     // On desktop another copy of the app may have it open. Then this one tries again.
     for (let renames = 0; renames < 2;) {
-      const now = await catalog.open(id, async () => {
-        const store = await world.openStore(id).catch(() => undefined);
-        opened = store;
-        return store?.store;
-      });
-      if (now.status === 'done' && now.store && opened) {
-        const { store, close } = opened;
+      const now = await openCampaign(world, id, catalog);
+      const { store } = now;
+      if (store) {
         const changed = await catalog.change(id, store, () =>
           rename(store, id, crypto.randomUUID()),
         );
-        await close();
+        await now.close();
         equal(changed.status, 'done', 'renaming');
         renames += 1;
       } else await new Promise((resolve) => setTimeout(resolve, 5));
@@ -174,19 +188,4 @@ export async function expectSharedCatalog(world: CatalogWorld): Promise<void> {
     const { campaignId } = entry;
     equal(entry, { campaignId, state: 'ready', details: found.details }, 'an entry');
   }
-}
-
-export async function create(
-  world: CatalogWorld,
-  id: string,
-  name: string,
-): Promise<TestStore> {
-  let opened: TestStore | undefined;
-  await catalogOf(world).create(id, async () => {
-    opened = await world.openStore(id);
-    await saveNew(opened.store, id, name);
-    return opened.store;
-  });
-  if (!opened) throw new Error('not created');
-  return opened;
 }

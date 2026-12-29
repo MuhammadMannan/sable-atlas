@@ -9,13 +9,9 @@ import {
   openDatabase,
 } from '../../apps/client/src/platform/indexeddb/database';
 import { queueWrites } from '../../apps/client/src/platform/indexeddb/requests';
-import {
-  InconsistentContent,
-  openIndexedDbStore,
-} from '../../apps/client/src/platform/indexeddb/store';
 import { change as changeRaw } from './backup';
-import { body, CAMPAIGN, edit, equal } from './helpers';
-import { addNotes, dump, open, request } from './scenarios';
+import { body, edit, equal } from './helpers';
+import { addNotes, dump, open, openAndCheck, request } from './scenarios';
 
 /*
  * Firefox can keep part of a transaction if the page closes while it is being written (ADR
@@ -120,7 +116,7 @@ export async function saveAndGetStuck(kind: Kind, step: number, stuck: () => voi
 export async function expectWholeSave(kind: Kind): Promise<'saved' | 'not saved'> {
   const { next, before, earlier } = kept() as Prepared;
   const after = await dump('main');
-  const opened = await openIndexedDbStore(CAMPAIGN, { name: 'main' });
+  const opened = await openAndCheck();
   if (opened.status !== 'open') throw new Error(`could not open: ${opened.status}`);
   equal(opened.repaired, false, 'nothing needed a repair');
   const { store } = opened;
@@ -257,7 +253,7 @@ async function backupRows(): Promise<number[]> {
 // --- Opening what was left by a half save -------------------------------------------------
 
 /** Saves only the first writes of a change, as Firefox used to when a page closed. */
-async function saveInPart(
+export async function saveInPart(
   save: () => Promise<unknown>,
   writes: number,
   expected?: number,
@@ -286,20 +282,17 @@ async function leaveHalfSave(kind: Kind, writes: number): Promise<Prepared> {
 async function expectRefused(what: string): Promise<void> {
   const before = await dump('main');
   for (const attempt of ['', ', again']) {
-    const { status } = await openIndexedDbStore(CAMPAIGN, { name: 'main' });
+    const { status } = await openAndCheck();
     equal(status, 'inconsistent', `opening ${what}${attempt}`);
   }
   equal(await dump('main'), before, `the data after ${what}`);
 }
 
-async function expectInconsistent(action: Promise<unknown>, what: string) {
-  const error = await action.then(
-    (result) => JSON.stringify(result),
-    (reason: unknown) => reason,
-  );
-  if (!(error instanceof InconsistentContent)) {
-    throw new Error(`${what}: got ${String(error)}`);
-  }
+async function expectInconsistent(
+  action: Promise<{ status: string }>,
+  what: string,
+): Promise<void> {
+  equal(await action, { status: 'inconsistent' }, what);
 }
 
 async function clear(): Promise<void> {
@@ -363,7 +356,7 @@ export const halfSaveScenarios: Record<string, () => Promise<void>> = {
     eachHalfSave(
       ['edit', 'new record', 'edit of two records'],
       async (saved, what, kind) => {
-        const opened = await openIndexedDbStore(CAMPAIGN, { name: 'main' });
+        const opened = await openAndCheck();
         if (opened.status !== 'open') throw new Error(`${what}: ${opened.status}`);
         const { store, repaired } = opened;
         equal(repaired, true, `repaired: ${what}`);
@@ -375,7 +368,7 @@ export const halfSaveScenarios: Record<string, () => Promise<void>> = {
         store.close();
 
         // It is now exactly what an undisturbed save would have left.
-        const again = await openIndexedDbStore(CAMPAIGN, { name: 'main' });
+        const again = await openAndCheck();
         equal('repaired' in again && again.repaired, false, 'the next time');
         if (again.status === 'open') again.store.close();
         const target = await request(indexedDB.open('main'));

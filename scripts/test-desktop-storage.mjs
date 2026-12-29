@@ -99,6 +99,74 @@ async function kill(folder, mode, lines, stopAt, during) {
   return log();
 }
 
+/** Stops a mode at one point, does something meanwhile, lets it go on and returns its report. */
+async function pause(folder, mode, stopAt, during) {
+  const { child, ended } = start(folder, mode, stopAt);
+  const path = join(folder, 'log.txt');
+  const deadline = Date.now() + LIMIT;
+  const stopped = () =>
+    existsSync(path) && readFileSync(path, 'utf8').includes(`stopped at ${stopAt}\n`);
+  while (!stopped() && child.exitCode === null && Date.now() < deadline) await wait(20);
+  try {
+    if (!stopped()) throw new Error(`"${mode}" never got to ${stopAt}`);
+    during();
+    writeFileSync(join(folder, 'go-on'), '');
+  } catch (error) {
+    child.kill('SIGKILL');
+    throw error;
+  }
+  const timer = setTimeout(() => child.kill('SIGKILL'), LIMIT);
+  await ended;
+  clearTimeout(timer);
+  const report = join(folder, 'report.json');
+  if (!existsSync(report)) throw new Error(`"${mode}" ended without a report`);
+  return JSON.parse(readFileSync(report, 'utf8'));
+}
+
+/**
+ * Stops one copy while it holds a lock and starts another. If that one stops too, both go on
+ * together. Otherwise it must end while the first is still stopped. Returns both reports.
+ */
+async function race(folder, [one, oneAt], [other, otherAt]) {
+  const copies = [];
+  const begin = (mode, stopAt, reportName) => {
+    const copy = start(folder, `race-${mode}`, stopAt, reportName);
+    copies.push(copy);
+    return { ...copy, stopAt, path: join(folder, reportName) };
+  };
+  const finish = async ({ child, ended, path }) => {
+    const timer = setTimeout(() => child.kill('SIGKILL'), LIMIT);
+    await ended;
+    clearTimeout(timer);
+    const report = existsSync(path) && JSON.parse(readFileSync(path, 'utf8'));
+    if (!report || report.error) throw new Error(report.error ?? 'there is no report');
+    return report;
+  };
+  const stopped = async ({ child, stopAt }) => {
+    const log = join(folder, 'log.txt');
+    const deadline = Date.now() + LIMIT;
+    const isStopped = () =>
+      existsSync(log) && readFileSync(log, 'utf8').includes(`stopped at ${stopAt}\n`);
+    while (!isStopped()) {
+      if (child.exitCode !== null || Date.now() > deadline) {
+        throw new Error(`it never got to ${stopAt}`);
+      }
+      await wait(20);
+    }
+  };
+  try {
+    const first = begin(one, oneAt, 'one.json');
+    await stopped(first);
+    const second = begin(other, otherAt, 'other.json');
+    const early = otherAt ? await stopped(second) : await finish(second);
+    writeFileSync(join(folder, 'go-on'), '');
+    return [await finish(first), early ?? (await finish(second))];
+  } finally {
+    for (const { child } of copies) child.kill('SIGKILL');
+    await Promise.all(copies.map(({ ended }) => ended));
+  }
+}
+
 function filesWith(folder, text) {
   return readdirSync(folder, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
@@ -246,9 +314,103 @@ await check(
   },
 );
 
+// --- Opening a campaign -------------------------------------------------------------------
+
+const campaignFolder = (folder) => join(folder, 'campaigns', CAMPAIGN);
+/** What is left of a campaign: its files, or nothing if there is no folder. */
+const campaignFiles = (folder) =>
+  existsSync(campaignFolder(folder)) ? readdirSync(campaignFolder(folder)).sort() : null;
+const updateLocks = (folder) => {
+  const locks = join(folder, 'device', 'campaign-locks');
+  return existsSync(locks) ? readdirSync(locks) : [];
+};
+
+await check('opening an unknown campaign leaves nothing', async (folder) => {
+  equal(await run(folder, 'open-campaign'), { status: 'missing' }, 'the result');
+  equal([campaignFiles(folder), updateLocks(folder)], [null, []], 'files');
+  await kill(folder, 'open-campaign', 1, 'open-looking');
+  equal([campaignFiles(folder), updateLocks(folder)], [null, []], 'after a kill');
+});
+
+const disappearances = {
+  folder: (folder) => {
+    rmSync(campaignFolder(folder), { recursive: true });
+    return null;
+  },
+  database: (folder) => {
+    rmSync(join(campaignFolder(folder), 'campaign.db'));
+    return campaignFiles(folder);
+  },
+};
+for (const [what, remove] of Object.entries(disappearances)) {
+  await check(
+    `a ${what} that disappears during opening isn't made again`,
+    async (folder) => {
+      await run(folder, 'prepare-campaign');
+      const { entries } = await run(folder, 'list-campaigns');
+      equal(entries.length, 1, 'entries');
+      // Creating it took the update lock. No opening may bring its file back.
+      rmSync(join(folder, 'device', 'campaign-locks'), { recursive: true });
+      let left;
+      const report = await pause(folder, 'open-campaign', 'open-found', () => {
+        left = remove(folder);
+      });
+      equal(report, { status: 'missing' }, 'the result');
+      equal([campaignFiles(folder), updateLocks(folder)], [left, []], 'files');
+      equal((await run(folder, 'list-campaigns')).entries, entries, 'the list');
+    },
+  );
+}
+
+await check('only one of two copies of the app can open a campaign', async (folder) => {
+  await run(folder, 'prepare-campaign');
+  await kill(folder, 'hold-campaign', 1, '', async () => {
+    const other = await run(folder, 'open-campaign', LIMIT, 'other.json');
+    equal(other, { status: 'in-use' }, 'the other copy');
+  });
+  equal(await run(folder, 'open-campaign'), { status: 'open' }, 'afterwards');
+});
+
+// Every lock order that two copies of the app can meet in. If each waited for what the other
+// holds, the one that waits for the update lock would end as `busy`, so the exact results show
+// that this never happens.
+const held = 'campaign-held';
+const both = 'both-held';
+const races = [
+  // [what exists first, one copy and where it stops, another copy, the results, the name]
+  ['a campaign', 'open', held, 'repair', 'update-held', ['open', 'in-use'], 'Here'],
+  ['a campaign', 'rename', held, 'repair', 'update-held', ['done', 'in-use'], 'Renamed'],
+  ['nothing', 'create', held, 'repair', 'update-held', ['created', 'in-use'], 'Created'],
+  ['a campaign', 'open', held, 'create', '', ['open', 'exists'], 'Here'],
+  ['a campaign', 'open', both, 'rename', '', ['open', 'in-use'], 'Here'],
+  ['a campaign', 'open', both, 'repair', '', ['open', 'busy'], 'Here'],
+  ['a campaign', 'rename', both, 'open', '', ['done', 'in-use'], 'Renamed'],
+  ['nothing', 'create', held, 'open', '', ['created', 'in-use'], 'Created'],
+  ['nothing', 'create', both, 'open', '', ['created', 'in-use'], 'Created'],
+  ['nothing', 'create', held, 'create', '', ['created', 'in-use'], 'Created'],
+  ['nothing', 'create', both, 'create', '', ['created', 'exists'], 'Created'],
+  ['nothing', 'create', both, 'repair', '', ['created', 'busy'], 'Created'],
+];
+for (const [first, one, oneAt, other, otherAt, results, name] of races) {
+  const where = otherAt ? ` at ${otherAt}` : '';
+  await check(
+    `two copies, with ${first}: ${one} at ${oneAt}, ${other}${where}`,
+    async (folder) => {
+      if (first === 'a campaign') await run(folder, 'prepare-campaign');
+      const reports = await race(folder, [one, oneAt], [other, otherAt]);
+      equal(
+        reports.map(({ status }) => status),
+        results,
+        'the results',
+      );
+      equal(await run(folder, 'expect-listed'), { status: 'open', name }, 'afterwards');
+    },
+  );
+}
+
 const catalogStages = [
+  'creating, made',
   'creating, marked',
-  'creating, empty',
   'creating, saved',
   'renaming, marked',
   'renaming, saved',

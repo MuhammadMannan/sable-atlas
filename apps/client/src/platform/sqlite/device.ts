@@ -1,4 +1,10 @@
-import type { CatalogEntry, DevicePort, LockedEntry, OpenedDevice } from '@sable/core';
+import type {
+  CatalogEntry,
+  DeviceNote,
+  DevicePort,
+  LockedEntry,
+  OpenedDevice,
+} from '@sable/core';
 import { invoke } from '@tauri-apps/api/core';
 
 // This matches the Rust type in apps/desktop/src-tauri/src/storage/commands.rs.
@@ -52,6 +58,10 @@ async function lockEntry(
     save: ({ state, details }) =>
       invoke('save_entry', { token, entry: { state, details } }),
     remove: () => invoke('remove_entry', { token }),
+    readNote: async () =>
+      (await invoke<DeviceNote | null>('read_note', { token })) ?? undefined,
+    saveNote: ({ memberId, lastOpened }) =>
+      invoke('save_note', { token, note: { memberId, lastOpened } }),
     release: () => invoke('unlock_entry', { token }),
   };
 }

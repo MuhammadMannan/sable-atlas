@@ -1,13 +1,6 @@
 import { wasNeverSaved, type Checked } from './catalog';
 import type { CampaignFinder, Inspection } from './inspection';
-import type { CatalogDetails, CatalogEntry } from './port';
-
-/** What this device remembers about a campaign. The member gives no rights. */
-export type DeviceNote = {
-  campaignId: string;
-  memberId: string | null;
-  lastOpened: string | null;
-};
+import type { CatalogDetails, CatalogEntry, DeviceNote } from './port';
 
 /** An empty member means everyone who uses this installation. */
 export type ArchivedCampaign = {

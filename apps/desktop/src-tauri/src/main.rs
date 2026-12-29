@@ -75,6 +75,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             platform_info,
             campaigns::open_campaign,
+            campaigns::create_campaign,
             campaigns::finish_migration,
             campaigns::close_campaign,
             campaigns::get_records,
@@ -97,6 +98,8 @@ fn main() {
             campaigns::save_entry,
             campaigns::remove_entry,
             campaigns::unlock_entry,
+            campaigns::read_note,
+            campaigns::save_note,
             campaigns::find_campaigns,
             campaigns::inspect_campaign,
             #[cfg(feature = "spike")]
@@ -109,6 +112,10 @@ fn main() {
             testing::test_report,
             #[cfg(feature = "storage-test")]
             testing::test_open,
+            #[cfg(feature = "storage-test")]
+            testing::test_look_elsewhere,
+            #[cfg(feature = "storage-test")]
+            testing::test_pause,
             #[cfg(feature = "storage-test")]
             testing::test_interrupt,
             #[cfg(feature = "storage-test")]
