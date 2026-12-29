@@ -48,6 +48,9 @@ pub fn replace(from: &Path, to: &Path) -> Result<()> {
         Err(error) if error.kind() == ErrorKind::PermissionDenied && to.exists() => {
             let mut perms = fs::metadata(to)?.permissions();
             if perms.readonly() {
+                // Windows-only: clears the Windows read-only attribute (not Unix mode
+                // bits) so the existing destination can be replaced in place.
+                #[allow(clippy::permissions_set_readonly_false)]
                 perms.set_readonly(false);
                 fs::set_permissions(to, perms)?;
             }
